@@ -1,6 +1,12 @@
 //! One-time installation, session and screen initialization.
 use super::{option, preferences_path, user_directory};
-use crate::{application, assets::Assets, audio::Audio, presentation::UiState, save_files, window};
+use crate::{
+    application,
+    assets::Assets,
+    audio::Audio,
+    presentation::{Action, Inspection, UiState},
+    save_files, window,
+};
 use centurions_content::{Content, ContentError, installation::Installation};
 use centurions_core::{Command, Event, Session, apply, load};
 use std::path::{Path, PathBuf};
@@ -96,6 +102,9 @@ pub(crate) async fn prepare() -> Ready {
     {
         ui.failure(error);
     }
+    if let Ok(content) = &loaded {
+        application.scenario_availability(content);
+    }
     if let Err(error) = application.preferences(preferences_path()) {
         ui.error(error.to_string());
     }
@@ -141,15 +150,24 @@ pub(crate) async fn prepare() -> Ready {
     if let (Some(path), Ok(content)) = (&session_file, &loaded) {
         match load(Path::new(path), content) {
             Ok(s) => {
+                crate::frame::finish_load(&s, content, &mut application, &mut ui);
                 state = Some(s);
                 saves.current = Some(PathBuf::from(path));
             }
-            Err(e) => ui.error(e.to_string()),
+            Err(e) => crate::frame::refuse_load(
+                e.into(),
+                content,
+                &mut application,
+                &mut ui,
+                audio.as_ref().ok(),
+            ),
         }
     }
+    let commands = option("--commands");
     if capture.is_some()
         && screen == application::Screen::Game
         && session_file.is_none()
+        && commands.is_none()
         && let (Ok(content), Some(state)) = (&loaded, &mut state)
         && let Err(e) = apply(Command::ImportStarters, state, content).and_then(|_| {
             apply(
@@ -163,22 +181,46 @@ pub(crate) async fn prepare() -> Ready {
     {
         ui.error(e.to_string());
     }
-    // A capture of the quit or Warrior Edit question chooses its menu item first.
+    // A command list plays only into a capture, never over a player's own game.
+    if commands.is_some() && capture.is_none() {
+        eprintln!("--commands needs --capture");
+        ui.error("--commands needs --capture; the command list was not played".into());
+    } else if let (Some(path), Ok(content), Some(state)) = (&commands, &loaded, &mut state) {
+        let hold_last = std::env::args().any(|arg| arg == "--hold-last");
+        play_commands(
+            Path::new(path),
+            hold_last,
+            state,
+            content,
+            &mut application,
+            &mut ui,
+        );
+    }
+    // A capture of a question or window a menu opens chooses its menu item first: the quit and
+    // Warrior Edit questions, the end-of-mission question, the creature pages of the Archives
+    // and Allies menus, or any item named by `--menu-item MENU:ITEM`.
     let menu_item = match option("--screen").as_deref() {
         Some("quit") => Some((129, 6)),
         Some("warrior-edit") => Some((136, 8)),
-        _ => None,
+        Some("end-mission") => Some((130, 3)),
+        Some("archives") => Some((132, 1)),
+        Some("allies") => Some((146, 1)),
+        _ => option("--menu-item").and_then(|choice| {
+            let (menu, item) = choice.split_once(':')?;
+            Some((menu.parse().ok()?, item.parse().ok()?))
+        }),
     };
     if capture.is_some()
         && let Some((menu, item)) = menu_item
         && let (Ok(content), Some(state)) = (&loaded, &mut state)
-        && let Err(e) = application.handle(
-            application::ApplicationAction::Menu(menu, item),
+    {
+        open(
+            Action::Application(application::ApplicationAction::Menu(menu, item)),
             state,
             content,
-        )
-    {
-        ui.failure(e);
+            &mut application,
+            &mut ui,
+        );
     }
     // A capture of the Items window opens it on the first warrior; a capture of the trade window
     // opens that on the first warrior and the next.
@@ -202,6 +244,26 @@ pub(crate) async fn prepare() -> Ready {
             &mut ui,
             None,
         );
+    }
+    // A capture of the condition or modifier pop-up, the crate or the combat creature page
+    // opens it as its button does.
+    let opened = match option("--screen").as_deref() {
+        Some("conditions") => Some(Action::Open(Inspection::Conditions)),
+        Some("modifiers") => Some(Action::Open(Inspection::Modifiers)),
+        Some("crate") => Some(Action::Open(Inspection::Crate)),
+        Some("creature") => Some(Action::Application(
+            application::ApplicationAction::CombatInformation(10),
+        )),
+        Some("information") => Some(Action::Application(
+            application::ApplicationAction::OpenInformation(0),
+        )),
+        _ => None,
+    };
+    if capture.is_some()
+        && let Some(action) = opened
+        && let (Ok(content), Some(state)) = (&loaded, &mut state)
+    {
+        open(action, state, content, &mut application, &mut ui);
     }
     if let Err(e) = &audio {
         ui.error(e.clone());
@@ -262,5 +324,104 @@ pub(crate) async fn prepare() -> Ready {
         ui,
         application,
         window_mode,
+    }
+}
+
+/// Plays a capture's commands, read as a JSON list from `path`, through the same command
+/// boundary as play, starting from the session already prepared. After each command the screen
+/// settles as a player waiting and clicking would leave it, except the last when `hold_last` asks
+/// for its messages and combat steps to stay on screen. The first command the rules refuse stops
+/// the list; its refusal is shown and written to the standard error.
+fn play_commands(
+    path: &Path,
+    hold_last: bool,
+    state: &mut Session,
+    content: &Content,
+    application: &mut application::Application,
+    ui: &mut UiState,
+) {
+    let commands: Vec<Command> = match std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+    {
+        Ok(commands) => commands,
+        Err(error) => {
+            eprintln!("capture commands {}: {error}", path.display());
+            ui.error(error);
+            return;
+        }
+    };
+    let last = commands.len().saturating_sub(1);
+    for (index, command) in commands.into_iter().enumerate() {
+        if let Err(error) = apply(
+            application.command(command.clone()),
+            &mut state.clone(),
+            content,
+        ) {
+            eprintln!("capture command {index} {command:?}: {error}");
+            ui.failure(error);
+            return;
+        }
+        crate::command_result::execute(command, state, content, application, ui, None, false);
+        if !(hold_last && index == last) {
+            settle(ui);
+        }
+    }
+}
+
+/// Lets what a command left on screen finish as it would for a player who waits and clicks:
+/// each message is shown for its time and clicked away, no help page is opened, and the combat
+/// steps play to their end.
+fn settle(ui: &mut UiState) {
+    let mut now = macroquad::time::get_time();
+    for _ in 0..10_000 {
+        now += 1_000.;
+        ui.feedback_sound(now);
+        ui.feedback_input(now + 500., true);
+        ui.help_request = None;
+        let idle = ui.feedback.queue.is_empty();
+        match ui
+            .playback
+            .as_mut()
+            .map(|playback| playback.advance(now, idle))
+        {
+            Some(crate::combat_playback::Advance::Step(events)) => ui.events(&events),
+            Some(crate::combat_playback::Advance::Finished) => ui.playback = None,
+            Some(crate::combat_playback::Advance::Waiting) => {}
+            None if idle && ui.technical_error.is_none() => return,
+            None => {}
+        }
+    }
+}
+
+/// Carries out a capture's opening choice as the frame loop would: a screen choice through its
+/// handler with its events shown, a list or window through the view, and the rule command a
+/// choice leads to through the command boundary.
+fn open(
+    action: Action,
+    state: &mut Session,
+    content: &Content,
+    application: &mut application::Application,
+    ui: &mut UiState,
+) {
+    let next = match action {
+        Action::Application(action) => match application.handle(action, state, content) {
+            Ok((next, events)) => {
+                ui.events(&events);
+                next
+            }
+            Err(error) => {
+                eprintln!("capture choice refused: {error}");
+                ui.failure(error);
+                None
+            }
+        },
+        action => {
+            crate::view_actions::handle(action, state, content, application, ui, None);
+            None
+        }
+    };
+    if let Some(Action::Command(command)) = next {
+        crate::command_result::execute(command, state, content, application, ui, None, false);
     }
 }

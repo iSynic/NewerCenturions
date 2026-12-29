@@ -168,11 +168,90 @@ pub(super) fn player_shoot_action_at(
     if discards(state, body, &prepared, targets, discard)? {
         crate::combat::shooting::drop_empty_weapon(state, content, body as usize, &mut events)?;
     }
+    let shot = Loaded {
+        prepared,
+        body,
+        spell,
+    };
+    fire_loaded(state, content, shot, targets, centers, true, events)
+}
+
+/// A shot whose weapon and attack are loaded: the prepared firearm, the warrior firing it and the
+/// spell descriptor it resolves with.
+pub(super) struct Loaded {
+    prepared: firearm::PreparedFirearm,
+    body: i16,
+    spell: i16,
+}
+
+/// Loads the automatic search's weapon and attack while the weapon is still in hand, so the
+/// rounds each pick takes and the emptied weapon thrown away during the search do not change the
+/// shot.
+///
+/// Original: combatchoice
+pub(super) fn load_search_shot(
+    state: &mut Session,
+    content: &Content,
+    prepared: firearm::PreparedFirearm,
+) -> Result<Loaded, RuleError> {
+    let combat = state.combat.as_mut().ok_or("combat missing")?;
+    combat.blank_round = 0;
+    state.target_quantity = None;
+    let body = combat.active_body().ok_or("active warrior missing")?;
+    let spell = load_firearm_shot(state, content, body, &prepared)?;
+    Ok(Loaded {
+        prepared,
+        body,
+        spell,
+    })
+}
+
+/// The automatic search's shot at what it picked, already charged: two action points, and three
+/// movement points only when the search gave up and went through the fire key. Eight bodies
+/// overrun the attack packet as the fire key's do.
+///
+/// Original: combatchoice
+pub(super) fn fire_search_shot(
+    state: &mut Session,
+    content: &Content,
+    mut shot: Loaded,
+    targets: &[i16],
+    centers: &[(i16, i16)],
+    fire_key: bool,
+) -> Result<Vec<Event>, RuleError> {
+    if centers.is_empty() && targets.len() == 8 {
+        crate::combat::shooting::overwrite_with_eighth_body(&mut shot.prepared.packet, targets[7]);
+        let combat = state.combat.as_mut().ok_or("combat missing")?;
+        combat.spell_info = shot.prepared.packet.clone();
+    }
+    fire_loaded(state, content, shot, targets, centers, fire_key, vec![])
+}
+
+/// Fires a loaded and charged shot: the action costs two action points, and three movement
+/// points when `movement` is set, then each target is flown at and resolved in turn.
+///
+/// Original: combatchoice, cast
+fn fire_loaded(
+    state: &mut Session,
+    content: &Content,
+    shot: Loaded,
+    targets: &[i16],
+    centers: &[(i16, i16)],
+    movement: bool,
+    mut events: Vec<Event>,
+) -> Result<Vec<Event>, RuleError> {
+    let Loaded {
+        mut prepared,
+        body,
+        spell,
+    } = shot;
     let warrior = &mut state.warriors[body as usize];
     let actions = warrior.record().action_points()?.wrapping_sub(2);
-    let movement = warrior.record().movement()?.wrapping_sub(3).max(0);
     warrior.record_mut().set_action_points(actions);
-    warrior.record_mut().set_movement(movement);
+    if movement {
+        let movement = warrior.record().movement()?.wrapping_sub(3).max(0);
+        warrior.record_mut().set_movement(movement);
+    }
     if SpellInfoRecord(&prepared.packet).divides_shots_between_targets() {
         prepared.shots = 1;
     }

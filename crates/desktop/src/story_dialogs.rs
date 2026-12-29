@@ -48,7 +48,7 @@ pub fn question_window(
 /// outside them. Only what falls in the game window under the menu bar shows.
 ///
 /// Original: dBoxProc
-fn double_box_frame(window: Rect) {
+pub(crate) fn double_box_frame(window: Rect) {
     let (right, bottom) = (window.right() - 1., window.bottom() - 1.);
     // Each line runs from `near` pixels before the content to `far` pixels after its last pixel.
     let outline = |near: f32, far: f32, color: Color| {
@@ -99,6 +99,10 @@ const STRIP_YES: usize = 2;
 const CAPTIONED_STRIP: i16 = 136;
 /// DLOG 200, the strip of plain Yes and No pictures.
 const PLAIN_STRIP: i16 = 200;
+/// The size of the word being typed.
+const WORD_SIZE: u16 = 18;
+/// The colour cursor shown while a word is typed: 'crsr' 155.
+const WORD_CURSOR: i16 = 155;
 /// Where the character-case table sits in the game's data.
 const LOWERCASE_TABLE: u32 = 0x3ffc50;
 
@@ -243,13 +247,17 @@ pub fn menu_slot_action(headers: &EncounterHeaders, slot: usize) -> Action {
 
 /// Draws a scenario's menu of choices (DLOG 147) beside the message text. Choices that are no
 /// longer offered are greyed but can still be clicked, and then sound the error. A menu the party
-/// cannot back out of is cut short above its cancel button.
+/// cannot back out of is cut short above its cancel button. No click is taken for 15 ticks after
+/// the menu opens.
 ///
 /// Original: encounter
+#[allow(clippy::too_many_arguments)]
 pub fn menu(
     state: &Session,
     assets: &Assets,
+    ui: &UiState,
     placement: Placement,
+    id: i16,
     text: &str,
     labels: &[String],
     controls: &mut Vec<Control>,
@@ -268,15 +276,21 @@ pub fn menu(
         .get(100)
         .is_some_and(|byte| *byte != 0);
     let origin = placement.encounter_menu();
+    let ready = ui.menu_ready(id, get_time());
     let item = |number: usize| assets.dialog_rect_at(147, number, origin);
-    assets.draw_sized_dialog(
-        147,
-        origin,
-        vec2(259., if can_back_out { 320. } else { 267. }),
+    let size = vec2(259., if can_back_out { 320. } else { 267. });
+    draw_rectangle_lines(
+        origin.x - 1.,
+        origin.y - 1.,
+        size.x + 2.,
+        size.y + 2.,
+        1.,
+        BLACK,
     );
+    assets.draw_sized_dialog(147, origin, size);
     for (slot, label) in labels.iter().take(4).enumerate() {
         assets.wrapped_color(
-            &super::presentation::authored_text(label, &state.warriors),
+            label,
             item(5 + slot),
             12,
             crate::assets::line_height(12),
@@ -288,14 +302,14 @@ pub fn menu(
         );
         controls.push(Control {
             rect: item(1 + slot),
-            enabled: true,
+            enabled: ready,
             action: menu_slot_action(headers, slot),
         });
     }
     if can_back_out {
         controls.push(Control {
             rect: item(9),
-            enabled: true,
+            enabled: ready,
             action: Action::Command(Command::CancelMenu),
         });
     }
@@ -312,7 +326,8 @@ pub fn text_entry_available(state: &Session, content: &Content) -> bool {
 /// Draws the typed encounter dialog (DLOG 153) under the field, with its scan, physical action,
 /// item, typed word and cancel controls, each available only as the encounter allows; an
 /// encounter the party cannot back out of cuts the strip short before its cancel button. While a
-/// word is being typed, draws the word entry (DLOG 157) with the text typed so far.
+/// word is being typed, draws the word entry (DLOG 157) with the text typed so far, at 18 points
+/// in the game font and yellow, under the word entry's cursor.
 ///
 /// Original: encounter2, getword
 pub fn typed(
@@ -339,11 +354,9 @@ pub fn typed(
         .header(true)
         .get(151)
         .is_some_and(|byte| *byte != 0);
-    assets.draw_sized_dialog(
-        153,
-        origin,
-        vec2(if can_back_out { 250. } else { 200. }, 50.),
-    );
+    let width = if can_back_out { 250. } else { 200. };
+    double_box_frame(Rect::new(origin.x, origin.y, width, 50.));
+    assets.draw_sized_dialog(153, origin, vec2(width, 50.));
     for (item, action, enabled) in [
         (
             2,
@@ -373,9 +386,6 @@ pub fn typed(
             continue;
         }
         let rect = assets.dialog_rect_at(153, item, origin);
-        if !enabled {
-            draw_rectangle(rect.x, rect.y, rect.w, rect.h, Color::new(0., 0., 0., 0.6));
-        }
         controls.push(Control {
             rect,
             enabled,
@@ -386,7 +396,14 @@ pub fn typed(
         controls.clear();
         let origin = placement.word_entry();
         assets.draw_dialog_at(157, origin);
-        assets.dialog_text(&ui.typed_text, assets.dialog_rect_at(157, 2, origin));
+        assets.wrapped_color(
+            &ui.typed_text,
+            assets.dialog_rect_at(157, 2, origin),
+            WORD_SIZE,
+            crate::assets::line_height(WORD_SIZE),
+            YELLOW,
+        );
+        ui.targeting.count_cursor.set(Some(WORD_CURSOR));
         controls.push(Control {
             rect: assets.dialog_rect_at(157, 4, origin),
             enabled: true,

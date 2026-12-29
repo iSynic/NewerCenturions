@@ -9,15 +9,11 @@ const APPLICATION_PICTURES: &[i16] = &[
     179, 180, 181, 182, 183, 187, 195, 203, 204, 214, 215, 216, 221, 222, 233, 234, 235, 15, 16,
     133, 134, 136, 137, 138, 144, 147, 148, 150, 152, 153, 156, 167, 170, 175, 190, 191, 202, 193,
     194, 145, 201, 161, 176, 184, 198, 207, 230, 232, 212, 213, 226, 227, 216, 402, 403, 163, 229,
-    231, 401, 146, 192, 206,
+    231, 401, 146, 192, 206, 185, 186,
 ];
 
-/// The colour cursor combatinfo shows over a guarding body: 'crsr' 132.
-const SHIELD_CURSOR: i16 = 132;
-
-/// The colour cursors that count the targets still to pick while a target is chosen: 'crsr'
-/// 147 to 155.
-const COUNT_CURSORS: std::ops::RangeInclusive<i16> = 147..=155;
+/// The Cargo Pod colour cursors the game switches among with SetCCursor: 'crsr' 128 to 172.
+const COLOUR_CURSORS: std::ops::RangeInclusive<i16> = 128..=172;
 
 /// Dialog windows whose 'DLOG' bounds and 'DITL' items are loaded from the
 /// Cargo Pod; 'DITL' 145 is loaded with them but has no 'DLOG' size.
@@ -29,6 +25,7 @@ const DIALOG_IDS: &[i16] = &[
     133,
     136,
     137,
+    139,
     140,
     143,
     144,
@@ -72,6 +69,7 @@ struct Dialogs {
     reference_strings: HashMap<i16, Vec<String>>,
     items: HashMap<i16, Vec<ui::DialogItem>>,
     sizes: HashMap<i16, Vec2>,
+    backgrounds: HashMap<i16, Color>,
     pictures: std::collections::HashSet<i16>,
 }
 
@@ -152,6 +150,7 @@ fn load_dialogs(content: &Content, extracted: &Path) -> Result<Dialogs, ContentE
         reference_strings: HashMap::new(),
         items: HashMap::new(),
         sizes: HashMap::new(),
+        backgrounds: HashMap::new(),
         pictures: std::collections::HashSet::new(),
     };
     for resource in &content.resources {
@@ -194,6 +193,33 @@ fn load_dialogs(content: &Content, extracted: &Path) -> Result<Dialogs, ContentE
                 ),
             );
         }
+        if resource.original.ends_with("/Cargo Pod")
+            && resource.r#type == "dctb"
+            && DIALOG_IDS.contains(&resource.id)
+        {
+            let bytes = read_resource(extracted, resource)?;
+            if bytes.len() >= 16 {
+                let count = usize::from(u16::from_be_bytes([bytes[6], bytes[7]])) + 1;
+                for index in 0..count {
+                    let offset = 8 + index * 8;
+                    if offset + 8 > bytes.len() {
+                        break;
+                    }
+                    if u16::from_be_bytes([bytes[offset], bytes[offset + 1]]) == 0 {
+                        dialogs.backgrounds.insert(
+                            resource.id,
+                            Color::from_rgba(
+                                bytes[offset + 2],
+                                bytes[offset + 4],
+                                bytes[offset + 6],
+                                255,
+                            ),
+                        );
+                        break;
+                    }
+                }
+            }
+        }
     }
     Ok(dialogs)
 }
@@ -228,8 +254,7 @@ struct Loaded {
     upgrade_formulas: Vec<String>,
     main_controls: HashMap<i16, Rect>,
     preference_descriptions: Vec<String>,
-    shield_cursor: Option<(Texture2D, (i16, i16))>,
-    count_cursors: HashMap<i16, (Texture2D, (i16, i16))>,
+    cursors: HashMap<i16, (Texture2D, (i16, i16))>,
 }
 
 impl Loaded {
@@ -389,20 +414,12 @@ impl Loaded {
             || (resource.original.ends_with("/Data Files/Buildings")
                 && resource.r#type == "PICT"
                 && (23000..24000).contains(&resource.id));
-        if cargo
-            && resource.r#type == "crsr"
-            && (resource.id == SHIELD_CURSOR || COUNT_CURSORS.contains(&resource.id))
-        {
+        if cargo && resource.r#type == "crsr" && COLOUR_CURSORS.contains(&resource.id) {
             let cursor = graphics::decode_crsr(&read_resource(extracted, resource)?)?;
             let texture =
                 Texture2D::from_rgba8(cursor.image.width, cursor.image.height, &cursor.image.rgba);
             texture.set_filter(FilterMode::Nearest);
-            if resource.id == SHIELD_CURSOR {
-                self.shield_cursor = Some((texture, cursor.hotspot));
-            } else {
-                self.count_cursors
-                    .insert(resource.id, (texture, cursor.hotspot));
-            }
+            self.cursors.insert(resource.id, (texture, cursor.hotspot));
             return Ok(());
         }
         let portrait = resource.original.ends_with("/Portraits") && resource.r#type == "cicn";
@@ -525,11 +542,10 @@ pub struct Assets {
     pub main_controls: HashMap<i16, Rect>,
     pub dialogs: HashMap<i16, Vec<ui::DialogItem>>,
     pub dialog_sizes: HashMap<i16, Vec2>,
+    pub dialog_backgrounds: HashMap<i16, Color>,
     pub preference_descriptions: Vec<String>,
-    /// The shield cursor and its hotspot, which marks a guarding body.
-    pub shield_cursor: Option<(Texture2D, (i16, i16))>,
-    /// The cursors that count the targets still to pick, by 'crsr' id, with their hotspots.
-    pub count_cursors: HashMap<i16, (Texture2D, (i16, i16))>,
+    /// The Cargo Pod colour cursors ('crsr' 128..=172), by resource id, with their hotspots.
+    pub cursors: HashMap<i16, (Texture2D, (i16, i16))>,
     pub executable_version: String,
     /// The words appended to Preferences menu items 10 to 15.
     pub version_suffixes: Vec<String>,
@@ -663,8 +679,7 @@ impl Assets {
             upgrade_formulas,
             main_controls,
             preference_descriptions,
-            shield_cursor,
-            count_cursors,
+            cursors,
         } = loaded;
         let menu_bar = menu_bar.ok_or_else(|| ContentError::Invalid("MBAR 128 missing".into()))?;
         for id in menu_bar.iter().chain([134, 135].iter()) {
@@ -750,9 +765,9 @@ impl Assets {
             main_controls,
             dialogs: dialogs.items,
             dialog_sizes: dialogs.sizes,
+            dialog_backgrounds: dialogs.backgrounds,
             preference_descriptions,
-            shield_cursor,
-            count_cursors,
+            cursors,
             executable_version,
             version_suffixes,
             transparent: Default::default(),
@@ -984,7 +999,13 @@ impl Assets {
                 Rect::new(origin.x, origin.y, size.x, size.y),
                 origin,
             ),
-            None => draw_rectangle(origin.x, origin.y, size.x, size.y, BLACK),
+            None => draw_rectangle(
+                origin.x,
+                origin.y,
+                size.x,
+                size.y,
+                self.dialog_backgrounds.get(&id).copied().unwrap_or(BLACK),
+            ),
         }
         let port = Rect::new(origin.x, origin.y, size.x, size.y);
         for (i, item) in self.dialogs[&id].iter().enumerate() {

@@ -42,6 +42,14 @@ pub enum GameFeedback {
         wait: i16,
         sound: i16,
     },
+    /// A flash of the scenario's own words, such as a stage's name.
+    TextFlash {
+        text: String,
+        x: i16,
+        y: i16,
+        wait: i16,
+        sound: i16,
+    },
     Warning {
         index: i16,
     },
@@ -85,6 +93,20 @@ pub fn camp_flash(address: u32) -> GameFeedback {
     }
 }
 
+/// The stage's name, flashed at (50, 50) with sound 133 until the player clicks, as a stage begins
+/// or a new game starts.
+///
+/// Original: Displaymissionname
+pub fn stage_name_flash(name: &str) -> GameFeedback {
+    GameFeedback::TextFlash {
+        text: name.to_owned(),
+        x: 50,
+        y: 50,
+        wait: 0,
+        sound: 133,
+    }
+}
+
 /// The "Click Mouse" flash a script shows before it resumes.
 ///
 /// Original: newland
@@ -125,6 +147,7 @@ pub fn combat_result(code: i16) -> Option<(u32, i16)> {
         -16 => (0x400d8a, 618),
         -15 => (0x400d76, 360),
         -14 => (0x400cc2, 0),
+        -2 => (0x400c52, 0),
         -12 => (0x400ce2, 0),
         -9 => (0x400cac, 0),
         -47 => (0x400d02, 631),

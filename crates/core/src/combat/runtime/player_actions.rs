@@ -55,6 +55,7 @@ pub fn player_guard(state: &mut Session, content: &Content) -> Result<Vec<Event>
     warrior.record_mut().set_guarding(1);
     let mut events = vec![Event::Sound { resource_id: 10121 }];
     events.extend(end_turn(state, content)?);
+    super::refresh_active_item_context(state, content)?;
     Ok(events)
 }
 
@@ -145,6 +146,7 @@ pub(super) fn player_attack_inner(
         &state.party_condition,
         &mut state.globals.loaded_items,
         Some(state.globals.death_processing),
+        state.globals.character_bare_hand_bonus,
     )?;
     events.extend(finish_player_action(state, content, body)?);
     Ok(events)

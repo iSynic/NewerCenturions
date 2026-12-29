@@ -24,6 +24,11 @@ pub(crate) fn wizard_eye(buffs: &[u8]) -> Result<bool, RuleError> {
     Ok(word(buffs, 8)? != 0)
 }
 
+/// Whether the party's search-mode duration is up.
+pub(crate) fn search_mode(buffs: &[u8]) -> Result<bool, RuleError> {
+    Ok(word(buffs, 10)? != 0)
+}
+
 /// Extends the party's inertial protection to at least the duration.
 pub fn extend_inertial(buffs: &mut [u8], duration: i16) -> Result<(), RuleError> {
     extend(buffs, 2, duration)

@@ -129,6 +129,19 @@ pub(crate) fn begin_firearm(
             return Err(warning(7));
         }
     }
+    prepare_fire(state, content)?;
+    Ok(vec![])
+}
+
+/// Readies the warrior whose turn it is to fire: the weapon and its ammunition become the item
+/// and attack being worked on, with the firearm in firing mode and the melee weapon otherwise as
+/// the item in use. A load below the weapon's rounds per shot is warned of, and a weapon with no
+/// spell of its own or its ammunition's is not fired. The weapon's attack count sets the shots and
+/// the most targets, an eight-shot weapon firing a random count, and a spell is then under way.
+///
+/// Original: combatchoice
+pub(crate) fn prepare_fire(state: &mut Session, content: &Content) -> Result<(), RuleError> {
+    let actor = super::controls::actor(state)?;
     state.target_quantity = None;
     let prepared = super::shooting::prepare(state, content)?;
     let actor = actor as i16;
@@ -194,7 +207,7 @@ pub(crate) fn begin_firearm(
     state.globals.attack_count = power;
     state.set_in_spell(1);
     state.target_quantity = Some(FirearmQuantity::new(actor, weapon_id, power, ceiling));
-    Ok(vec![])
+    Ok(())
 }
 
 /// Steps the number of targets or shots up or down by one: a spell pays or refunds its psi cost for

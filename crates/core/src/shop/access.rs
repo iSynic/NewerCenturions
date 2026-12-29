@@ -1,5 +1,7 @@
 //! Entering, loading and saving shops.
 use super::RECORD;
+use crate::equipment::WindowList;
+use crate::feedback::GameFeedback;
 use crate::{Command, Event, Phase, Presentation, RuleError, Session};
 use centurions_content::mission::OpeningMission;
 use centurions_content::records::ShopRecord;
@@ -73,14 +75,14 @@ pub(crate) fn validate(state: &Session, content: &Content) -> Result<(), RuleErr
 
 /// The shop script operation opens a shop; a positive parameter also lets the
 /// party reach its inventory later. An ordinary shop lifts any limit on the stock the party may
-/// take.
+/// take. Returns what the shop window shows as it opens, or nothing when the window stays shut.
 ///
 /// Original: newland
 pub(crate) fn visit(
     state: &mut Session,
     content: &Content,
     parameter: i16,
-) -> Result<bool, RuleError> {
+) -> Result<Option<Vec<Event>>, RuleError> {
     let id = parameter.wrapping_abs() as u8;
     state.loot_limit = None;
     state.globals.limited_stock = 0;
@@ -93,10 +95,9 @@ pub(crate) fn visit(
         remaining: 0,
     });
     if parameter <= 0 {
-        show(state, content)?;
-        Ok(true)
+        show(state, content).map(Some)
     } else {
-        Ok(false)
+        Ok(None)
     }
 }
 
@@ -167,39 +168,99 @@ pub(crate) fn alter(state: &mut Session, content: &Content, extra: &[u8]) -> Res
 }
 
 /// Visits a shop that sells only a limited number of enhanced items: the extra gives the
-/// enhancement level (stored one higher) and how many items the party may take.
+/// enhancement level (stored one higher) and how many items the party may take. Returns what the
+/// shop window shows as it opens.
 ///
 /// Original: newland
 pub(crate) fn visit_restricted(
     state: &mut Session,
     content: &Content,
     extra: &[u8],
-) -> Result<(), RuleError> {
-    visit(state, content, word(extra, 0)?)?;
+) -> Result<Vec<Event>, RuleError> {
+    let events = visit(state, content, word(extra, 0)?)?.unwrap_or_default();
     let access = state.shop_access.as_mut().unwrap();
     access.enhancement = word(extra, 4)?.wrapping_add(1);
     access.remaining = word(extra, 2)?;
     state.globals.limited_stock = access.remaining;
-    Ok(())
+    Ok(events)
 }
 
-/// Puts the shop window up after pooling the party's money. The selected warrior's pack is
-/// tidied and the load weighed again, so the shop sees the pack's true weight.
+/// Cargo Pod `snd ` 30005 "Bamboo", which sounds as the shop or trade window is put up.
+const WINDOW_SOUND: i16 = 30005;
+
+/// What the player sees and hears as the shop or trade window opens: the window's sound, then the
+/// tutorial pages on shopping (in a shop) or on trading, then the page on the window itself.
 ///
-/// Original: seeshop, Showitems, change
-pub(super) fn show(state: &mut Session, content: &Content) -> Result<(), RuleError> {
+/// Original: seeshop, Showitems
+pub fn window_opened(shop: bool) -> Vec<Event> {
+    let (first, last) = if shop { (14, 15) } else { (11, 13) };
+    vec![
+        Event::Sound {
+            resource_id: WINDOW_SOUND,
+        },
+        Event::Feedback(GameFeedback::Tutorial { first, last }),
+        Event::Feedback(GameFeedback::Tutorial {
+            first: 36,
+            last: 36,
+        }),
+    ]
+}
+
+/// Puts the shop window up after pooling the party's money, with the stock on the right. The
+/// shopper's pack is tidied and the load weighed again, so the shop sees the pack's true weight;
+/// the shop itself has no pack to tidy or weigh. The shopper's rows and then the first family of
+/// the stock are shown from the top.
+///
+/// Original: seeshop, Showitems, change, Display
+pub(super) fn show(state: &mut Session, content: &Content) -> Result<Vec<Event>, RuleError> {
     crate::party::pool_credits(&mut state.warriors, &mut state.party_currency)?;
+    state.globals.second_owner = None;
     let shopper = state.globals.health_context.char_select_new;
     if let Some(warrior) = state.warriors.get_mut(shopper) {
         crate::items::compact(warrior)?;
-        crate::equipment::calculate_weight(warrior, content)?;
+        state.globals.character_bare_hand_bonus = warrior.record().bare_hand_bonus()?;
     }
     state
         .exploration
         .as_mut()
         .ok_or("no active mission")?
         .presentation = Some(Presentation::Shop);
-    Ok(())
+    if shopper < state.warriors.len() {
+        let lists = [WindowList::Pack(shopper), WindowList::Stock(0)];
+        crate::equipment::show_lists(state, content, lists)?;
+    }
+    Ok(window_opened(true))
+}
+
+/// Puts the trade window up, two warriors' packs side by side, after pooling the party's money.
+/// Both packs are tidied, left then right, both loads weighed again and each pack's rows shown
+/// from the top, the left one's first.
+///
+/// Original: seeshop, Showitems, change, Display
+pub fn trade(
+    state: &mut Session,
+    content: &Content,
+    members: [usize; 2],
+) -> Result<Vec<Event>, RuleError> {
+    if state.phase != Phase::Exploration
+        || state
+            .exploration
+            .as_ref()
+            .is_none_or(|p| p.presentation.is_some())
+        || members[0] == members[1]
+        || members.iter().any(|member| *member >= state.warriors.len())
+    {
+        return Err(RuleError::Refused { feedback: vec![] });
+    }
+    crate::party::pool_credits(&mut state.warriors, &mut state.party_currency)?;
+    for member in members {
+        crate::items::compact(&mut state.warriors[member])?;
+    }
+    state.globals.character_bare_hand_bonus =
+        state.warriors[members[0]].record().bare_hand_bonus()?;
+    let lists = members.map(WindowList::Pack);
+    crate::equipment::show_lists(state, content, lists)?;
+    Ok(window_opened(false))
 }
 
 /// Opens the shop window for the shop the party is visiting.
@@ -216,14 +277,16 @@ pub(crate) fn open(state: &mut Session, content: &Content) -> Result<Vec<Event>,
     {
         return Err(RuleError::Refused { feedback: vec![] });
     }
-    show(state, content)?;
-    Ok(vec![Event::StoryPresented])
+    let mut events = show(state, content)?;
+    events.push(Event::StoryPresented);
+    Ok(events)
 }
 
 /// Closes the shop: its stock is saved and the script that sent the party there carries on.
 pub(crate) fn close(state: &mut Session, content: &Content) -> Result<Vec<Event>, RuleError> {
     let access = active(state)?.clone();
     save_shop(state, content, access.level, access.id)?;
+    state.globals.second_owner = None;
     state.exploration.as_mut().unwrap().presentation = None;
     if state.exploration.as_ref().unwrap().script.is_some() {
         crate::exploration::run_script(state, content)
@@ -255,6 +318,11 @@ pub(crate) fn command_allowed(command: &Command) -> bool {
         command,
         Command::CloseShop
             | Command::InspectInventory { .. }
+            | Command::ChooseOwner { .. }
+            | Command::RestoreItemsWindow { .. }
+            | Command::ChooseShopFamily { .. }
+            | Command::ViewOwner { .. }
+            | Command::TransferItem { .. }
             | Command::BuyItem { .. }
             | Command::SellItem { .. }
             | Command::EquipItem { .. }

@@ -7,9 +7,11 @@ use centurions_content::word;
 use macroquad::prelude::*;
 use std::cell::Cell;
 
-/// A monster or ally record viewed on the creature page.
+/// A creature viewed on the creature page: an Archives entry, the creature a held-over ally was
+/// made from, or a body in battle.
 pub struct Creature {
     pub index: usize,
+    /// The page was opened from the Allies menu, which names no Archives entry to step from.
     pub ally: bool,
     pub record: Vec<u8>,
     pub description: String,
@@ -25,7 +27,8 @@ impl Creature {
     /// picture and statistics, and the buttons. The picture is drawn narrower for
     /// the tall and wide sizes, inside its full-size frame. The icon rectangle is
     /// one shared rectangle: each page insets the one the page before it left, and
-    /// the check boxes of a monster page leave the rectangle of the last box.
+    /// the type and immunity check boxes every page draws leave the rectangle of the
+    /// last box.
     ///
     /// Original: beast
     pub fn draw(
@@ -66,11 +69,8 @@ impl Creature {
         if let Some(texture) = assets.icons.get(&icon) {
             crate::assets::texture_in(texture, inset(start, across, down));
         }
-        self.icon_next.set(Some(if self.ally {
-            inset(start, across, down)
-        } else {
-            item(45)
-        }));
+        // The check boxes are fetched into the shared rectangle, the last of them item 45.
+        self.icon_next.set(Some(item(45)));
         if word(r, 78).unwrap_or(0) != 0 {
             for (number, address) in [(8, 0x40406a), (9, 0x404062), (10, 0x40405a)] {
                 field(
@@ -120,14 +120,12 @@ impl Creature {
             }
         }
         field(27, special);
-        if !self.ally {
-            for i in 0..8 {
-                self.mark(assets, &item, 29 + i, r[168 + i] != 0);
-            }
-            for i in 1..8 {
-                self.mark(assets, &item, 38 + i, (r[139 + i] as i8) < 0);
-                self.mark(assets, &item, 45 + i, (r[139 + i] as i8) > 100);
-            }
+        for i in 0..8 {
+            self.mark(assets, &item, 29 + i, r[168 + i] != 0);
+        }
+        for i in 1..8 {
+            self.mark(assets, &item, 38 + i, (r[139 + i] as i8) < 0);
+            self.mark(assets, &item, 45 + i, (r[139 + i] as i8) > 100);
         }
     }
     /// Draws a check box in its on (PICT 179) or off (PICT 180) look at dialog item `number`.

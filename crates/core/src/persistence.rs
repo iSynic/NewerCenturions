@@ -78,8 +78,10 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), RuleError> {
     Ok(())
 }
 
-/// Loads a saved session, refusing a file over the size limit or of another schema version, and
-/// checks it against the scenario content.
+/// Loads a saved session, refusing a file over the size limit or of another schema version, then
+/// one whose scenario is not installed with warning 69, and checks it against the scenario content.
+///
+/// Original: load
 pub fn load(path: &Path, content: &Content) -> Result<Session, RuleError> {
     let metadata = fs::metadata(path)?;
     let map_count = content.scenario.as_ref().map_or(0, |scenario| {
@@ -101,6 +103,9 @@ pub fn load(path: &Path, content: &Content) -> Result<Session, RuleError> {
             "unsupported save version {}",
             saved.schema_version
         )));
+    }
+    if let Some(name) = &saved.session.mission {
+        crate::original_save::require_scenario(content, name)?;
     }
     saved.session.validate(content)?;
     Ok(saved.session)

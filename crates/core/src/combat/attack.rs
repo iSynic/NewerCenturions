@@ -154,7 +154,36 @@ pub(crate) fn warrior_attack_with_base(
     difficulty: i16,
     weapon: Option<&[u8]>,
 ) -> Result<(AttackResult, Vec<u8>, bool), RuleError> {
-    unarmed_attack_inner(
+    warrior_attack_with_bare_hand_bonus(
+        warrior,
+        monster,
+        random,
+        base,
+        rolls_condition,
+        info,
+        difficulty,
+        weapon,
+        0,
+    )
+}
+
+/// As `warrior_attack_with_base`, applying the loaded character work record's bare-hand bonus
+/// when the warrior fights empty-handed.
+///
+/// Original: attack
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn warrior_attack_with_bare_hand_bonus(
+    warrior: &mut Warrior,
+    monster: &mut MonsterRecord,
+    random: &mut RandomState,
+    base: Vec<u8>,
+    rolls_condition: bool,
+    info: &[u8],
+    difficulty: i16,
+    weapon: Option<&[u8]>,
+    bare_hand_bonus: i16,
+) -> Result<(AttackResult, Vec<u8>, bool), RuleError> {
+    warrior_enemy::resolve_with_bare_hand_bonus(
         warrior,
         monster,
         random,
@@ -163,6 +192,7 @@ pub(crate) fn warrior_attack_with_base(
         difficulty,
         weapon,
         rolls_condition,
+        bare_hand_bonus,
     )
 }
 

@@ -49,7 +49,10 @@ impl Application {
                     events = apply(self.command(Command::EscapeCombat), state, content)?;
                 }
             }
-            ApplicationAction::SkipLogo => self.screen = Screen::Title,
+            ApplicationAction::SkipLogo => {
+                self.screen = Screen::Title;
+                events.push(centurions_core::Event::Sound { resource_id: 20 });
+            }
             ApplicationAction::CloseIntro => {
                 self.screen = self.intro.intro_return;
                 let prologue = self.intro.prologue.take().is_some();
@@ -102,6 +105,36 @@ impl Application {
             });
         }
         Ok(())
+    }
+
+    /// After a load the loaded game's scenario becomes the chosen one, kept with the preferences the
+    /// next time they are written, and its owner resources are tested as before a save: a scenario
+    /// holding the wrong number raises warning 92 and the program ends once it is read.
+    ///
+    /// Original: load
+    pub(crate) fn loaded_scenario(
+        &mut self,
+        state: &Session,
+        content: &Content,
+    ) -> Result<(), RuleError> {
+        let Some(name) = &state.mission else {
+            return Ok(());
+        };
+        self.help.settings["last_scenario"] = name.clone().into();
+        self.selected_scenario = Some(name.clone());
+        self.check_scenario_owner(content)
+    }
+
+    /// A load refused with warning 69 makes the first scenario of the Mission menu the chosen one,
+    /// kept with the preferences the next time they are written, whether or not a game was in play.
+    ///
+    /// Original: load
+    pub(crate) fn scenario_missing(&mut self, content: &Content) {
+        let Some(first) = content.scenario_names().first().cloned() else {
+            return;
+        };
+        self.help.settings["last_scenario"] = first.clone().into();
+        self.selected_scenario = Some(first);
     }
 
     /// Leaves the game. The preferences are written first, keeping the last scenario chosen. During

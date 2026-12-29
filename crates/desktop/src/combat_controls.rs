@@ -18,14 +18,20 @@ pub enum ViewAction {
     Previous,
     Move,
     Reveal,
+    /// Escape while a cell to move the view to is being chosen: the view returns to
+    /// the body whose turn it is.
+    Return,
 }
 
-/// Which body and point the tactical view is centred on for the current turn.
+/// The body the combat panel shows for the current turn and the field origin the
+/// tactical view keeps between turns.
 #[derive(Default)]
 pub struct View {
     pub body: Option<i16>,
     turn: Option<(i16, usize)>,
-    point: Option<(i16, i16)>,
+    /// The battle-order slot Next and Previous step from; each turn begins on the
+    /// slot of the body whose turn it is.
+    aim: Option<usize>,
     /// Reveal Friends: showrange(0)'s frames and lines stay until its
     /// WaitNextEvent loop takes a mouseDown or keyDown.
     pub reveal: bool,
@@ -37,6 +43,23 @@ pub struct View {
     peek: Option<Peek>,
     /// The body a released peek left in the panel, with the turn it belongs to.
     shown: Option<(i16, (i16, usize))>,
+    /// The body centerstage stepped the cursor to and framed, until the field is next redrawn.
+    stepped: Option<i16>,
+    /// The field the view shows, brought up to date once a frame by `follow`.
+    field: Field,
+}
+
+/// The view origin as the screen last showed it and what it was last brought up to
+/// date with.
+#[derive(Clone, Copy, Default)]
+struct Field {
+    origin: Option<(i16, i16)>,
+    /// A point a view control asked to centre the field on.
+    centre: Option<(i16, i16)>,
+    /// The turn the origin was last brought up to date for.
+    turn: Option<(i16, usize)>,
+    /// The acting warrior's position and action points then.
+    actor: Option<((i16, i16), i16)>,
 }
 
 /// A held command-click: the body the sweep is on and whether it has moved off the
@@ -90,6 +113,16 @@ impl View {
         self.held_body(state).or_else(|| self.selected(state))
     }
 
+    /// The body the cursor last stepped to this turn, which stays framed until the field is
+    /// redrawn.
+    ///
+    /// Original: centerstage
+    pub fn stepped(&self, state: &Session) -> Option<i16> {
+        let c = state.combat.as_ref()?;
+        self.stepped
+            .filter(|_| self.turn == Some((c.combat_round, c.battle_order_index)))
+    }
+
     /// The body a held peek frames on the battlefield in place of the acting body.
     pub fn peeked(&self) -> Option<i16> {
         self.peek.as_ref().map(|peek| peek.current)
@@ -119,94 +152,176 @@ impl View {
             .is_some_and(|monster| monster.record().guarding() != 0)
     }
 
-    /// Centres the view on the acting body for the rest of the turn, as the Capture button does
-    /// before capture mode begins.
+    /// Clears what belongs to the last turn when a new one has begun; the field the
+    /// view shows stays.
+    fn begin_turn(&mut self, c: &centurions_core::combat::Combat) {
+        let turn = (c.combat_round, c.battle_order_index);
+        if self.turn != Some(turn) {
+            *self = Self {
+                turn: Some(turn),
+                field: self.field,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Asks the field to centre on `point` when the view next follows the session.
+    fn centre_on(&mut self, point: Option<(i16, i16)>) {
+        if let Some(point) = point {
+            self.field.centre = Some(point);
+        }
+    }
+
+    /// Forgets the last battle's view, as a new battle begins or a game is loaded.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Centres the view on the acting body whatever the window shows, as the Capture
+    /// button does before capture mode begins.
     ///
     /// Original: centerstage2
     pub fn stage(&mut self, state: &Session) {
         if let Some(c) = &state.combat {
-            if self.turn != Some((c.combat_round, c.battle_order_index)) {
-                *self = Self::default();
-            }
-            self.turn = Some((c.combat_round, c.battle_order_index));
+            self.begin_turn(c);
             self.body = c.active_body();
-            self.point = None;
+            self.stepped = None;
+            self.centre_on(c.active_body().and_then(|body| place(c, body)));
         }
     }
 
-    /// Centres the view on a battlefield point for the rest of the turn.
+    /// Centres the view on a battlefield point.
     pub fn pan(&mut self, state: &Session, point: (i16, i16)) {
         if let Some(c) = &state.combat {
-            self.turn = Some((c.combat_round, c.battle_order_index));
-            self.point = Some(point);
+            self.begin_turn(c);
+            self.centre_on(Some(point));
+            self.stepped = None;
             self.move_target = false;
             self.information = false;
             self.shown = None;
         }
     }
 
-    /// Carries out a view button: centre on the active body, step to the next or
-    /// previous body in battle order that still stands, choose a cell to move the
-    /// view to, or toggle Reveal Friends.
-    pub fn change(&mut self, state: &Session, action: ViewAction) {
+    /// Carries out a view button: Center returns the battle-order cursor to the body whose turn
+    /// it is, Next and Previous step it to the next or previous slot that holds a body, and the
+    /// panel shows that body while the field centres on it if it still stands; Move chooses a
+    /// cell to move the view to, Return leaves that choice for the body whose turn it is, and
+    /// Reveal Friends toggles. `cursor` is the view cell last
+    /// chosen while targeting, which keeps a body under it while a spell is being readied.
+    ///
+    /// Original: centerstage
+    pub fn change(&mut self, state: &Session, action: ViewAction, cursor: (i16, i16), large: bool) {
         let Some(c) = &state.combat else { return };
-        if self.turn != Some((c.combat_round, c.battle_order_index)) {
-            *self = Self::default();
-        }
-        self.turn = Some((c.combat_round, c.battle_order_index));
+        self.begin_turn(c);
         if let ViewAction::Reveal = action {
             // Reveal Friends keeps the view: showrange(0), then centerfield at
             // the current centre once a click or key arrives.
             self.reveal = !self.reveal;
             return;
         }
-        self.point = None;
         self.shown = None;
+        self.stepped = None;
         self.information = matches!(
             action,
-            ViewAction::Center | ViewAction::Next | ViewAction::Previous
+            ViewAction::Center | ViewAction::Next | ViewAction::Previous | ViewAction::Return
         );
-        match action {
-            ViewAction::Center => {
+        let direction = match action {
+            ViewAction::Return => {
                 self.body = c.active_body();
-                self.point = None;
                 self.move_target = false;
+                self.centre_on(c.active_body().and_then(|body| place(c, body)));
+                return;
+            }
+            ViewAction::Center => {
+                self.aim = Some(c.battle_order_index);
+                self.move_target = false;
+                0
             }
             ViewAction::Move => {
                 self.body = c.active_body();
                 self.move_target = true;
+                return;
             }
-            ViewAction::Reveal => {}
-            ViewAction::Next | ViewAction::Previous => {
-                let step = if matches!(action, ViewAction::Next) {
-                    1
-                } else {
-                    -1
-                };
-                let mut index = self
-                    .body
-                    .and_then(|body| c.battle_order.iter().position(|id| *id == body))
-                    .unwrap_or(c.battle_order_index);
-                // centerstage wraps battle order slots 1..109; bounded even if no
-                // body remains.
-                for _ in 0..109 {
-                    index = (index as i32 - 1 + step).rem_euclid(109) as usize + 1;
-                    let body = c.battle_order[index];
-                    let present = if (0..state.warriors.len() as i16).contains(&body) {
-                        state.warriors[body as usize].stamina().unwrap_or(0) > 0
-                    } else {
-                        usize::try_from(body - 10)
-                            .ok()
-                            .and_then(|i| c.roster.records.get(i))
-                            .is_some_and(|m| m.stamina().unwrap_or(0) > 0)
-                    };
-                    if present {
-                        self.body = Some(body);
-                        break;
-                    }
-                }
+            ViewAction::Reveal => return,
+            ViewAction::Next => 1,
+            ViewAction::Previous => -1,
+        };
+        let mut aim = self.aim.unwrap_or(c.battle_order_index) as i32;
+        // The cursor wraps through slots 1..=109 until one holds a body; bounded
+        // even if none does.
+        for _ in 0..109 {
+            aim += direction;
+            if aim > 109 {
+                aim = 1;
+            }
+            if aim < 1 {
+                aim = 109;
+            }
+            if c.battle_order
+                .get(aim as usize)
+                .is_some_and(|body| *body != -1)
+            {
+                break;
             }
         }
+        self.aim = Some(aim as usize);
+        let Some(&body) = c.battle_order.get(aim as usize).filter(|body| **body != -1) else {
+            return;
+        };
+        self.body = Some(body);
+        self.stepped = Some(body);
+        self.centre_on(standing_point(state, c, body, cursor, large));
+    }
+}
+
+/// The point centerstage centres the field on for `body` when it still stands: its position,
+/// moved by the targeting cursor's offset from the view's middle cell times the in-spell word,
+/// so that while a spell is being readied the body comes to rest under the cursor. A warrior
+/// with no stamina has no such point.
+///
+/// Original: centerstage
+fn standing_point(
+    state: &Session,
+    c: &centurions_core::combat::Combat,
+    body: i16,
+    cursor: (i16, i16),
+    large: bool,
+) -> Option<(i16, i16)> {
+    let standing = if body < 9 {
+        state
+            .warriors
+            .get(usize::try_from(body).ok()?)?
+            .stamina()
+            .unwrap_or(0)
+            > 0
+    } else {
+        c.roster
+            .records
+            .get(usize::try_from(body - 10).ok()?)?
+            .stamina()
+            .unwrap_or(0)
+            > 0
+    };
+    if !standing {
+        return None;
+    }
+    let (x, y) = place(c, body)?;
+    let middle = 2 * i16::from(large) + 5;
+    Some((
+        x.wrapping_sub(cursor.0.wrapping_sub(middle).wrapping_mul(c.in_spell)),
+        y.wrapping_sub(cursor.1.wrapping_sub(middle).wrapping_mul(c.in_spell)),
+    ))
+}
+
+/// A body's tactical position: a warrior's below ten, a creature's from ten.
+fn place(c: &centurions_core::combat::Combat, body: i16) -> Option<(i16, i16)> {
+    if crate::acting::is_warrior_body(body) {
+        c.squad.pos.get(usize::try_from(body).ok()?).copied()
+    } else {
+        c.roster
+            .mon_pos
+            .get(usize::try_from(body - 10).ok()?)
+            .copied()
     }
 }
 
@@ -307,29 +422,148 @@ pub fn peek(state: &Session, ui: &mut UiState, pointer: Option<Vec2>) -> bool {
     true
 }
 
-/// Draws the shield cursor in place of the pointer while a peek is on a guarding
-/// body, and the cursor that counts the targets still to pick while targets are chosen; the
-/// sword cursor is the pointer itself.
+/// The default colour cursor the game installs at startup and restores after modals: 'crsr' 128.
+const DEFAULT_CURSOR: i16 = 128;
+/// The colour cursor combatinfo shows over a guarding body: 'crsr' 132.
+const SHIELD_CURSOR: i16 = 132;
+/// Base resource id for the 3x3 directional movement cursors: 'crsr' 138..=146.
+const WALK_ARROW_BASE: i16 = 138;
+/// Base resource id for the 3x3 outer combat directional cursors: 'crsr' 164..=172.
+const COMBAT_ARROW_BASE: i16 = 164;
+/// Base resource id for remaining-pick countdown cursors: 'crsr' 147..=155.
+const COUNT_CURSOR_BASE: i16 = 147;
+/// The typed-encounter word-entry cursor: 'crsr' 155.
+const TYPED_CURSOR: i16 = 155;
+
+/// Computes the 3x3 sector (0..=8) of `point` around map cell `(cx, cy)` inside `viewport`.
 ///
-/// Original: combatinfo, updatespell
+/// Original: updatearrow
+fn arrow_sector(viewport: Rect, point: Vec2, cx: i16, cy: i16) -> i16 {
+    let lx = (point.x - viewport.x) as i32;
+    let ly = (point.y - viewport.y) as i32;
+    let mut sector = 0;
+    if ly > i32::from(cy) * 32 - 32 {
+        sector += 3;
+    }
+    if ly > i32::from(cy) * 32 + 64 {
+        sector += 3;
+    }
+    if lx > i32::from(cx) * 32 - 32 {
+        sector += 1;
+    }
+    if lx > i32::from(cx) * 32 + 64 {
+        sector += 1;
+    }
+    sector
+}
+
+/// Chooses the active Cargo Pod colour cursor id for the current screen, modal and pointer.
+///
+/// Original: ToolBoxInit, combatinfo, updatespell, updatearrow, getchoice, actionpicker, bodycount, getword
+fn active_cursor_id(state: &Session, ui: &UiState, pointer: Vec2, map_unobstructed: bool) -> i16 {
+    if ui.combat_view.shield(state) {
+        return SHIELD_CURSOR;
+    }
+    if let Some(id) = ui.targeting.count_cursor.take() {
+        return id;
+    }
+    if let Some(actions) = &state.encounter_actions {
+        let picked = actions.iter().filter(|chosen| **chosen).count() as i32;
+        let remaining = (3 - picked).clamp(0, 7) as i16;
+        return COUNT_CURSOR_BASE + remaining;
+    }
+    if let Some(selection) = &state.outdoor_psi {
+        let remaining = (i32::from(selection.remaining)).clamp(0, 7) as i16;
+        return COUNT_CURSOR_BASE + remaining;
+    }
+    if let Some(presentation) = state
+        .exploration
+        .as_ref()
+        .and_then(|position| position.presentation.as_ref())
+    {
+        match presentation {
+            centurions_core::Presentation::PartyPick { remaining, .. } => {
+                return COUNT_CURSOR_BASE + (*remaining).clamp(0, 7);
+            }
+            centurions_core::Presentation::Survivors => {
+                if let Some(survivors) = &state.survivors {
+                    let picked = survivors.selected.iter().filter(|chosen| **chosen).count() as i32;
+                    let remaining = (survivors.limit as i32 - picked).clamp(0, 7) as i16;
+                    return COUNT_CURSOR_BASE + remaining;
+                }
+            }
+            centurions_core::Presentation::Typed { .. } if ui.typed_entry => {
+                return TYPED_CURSOR;
+            }
+            _ => {}
+        }
+    }
+    if map_unobstructed && ui.inspection.is_none() && !crate::targeting::active(state, ui) {
+        let large = ui.large_field();
+        let cells = if large { 14 } else { 10 };
+        let viewport = Rect::new(
+            0.,
+            crate::layout::MENU_BAR,
+            cells as f32 * 32.,
+            cells as f32 * 32.,
+        );
+        if viewport.contains(pointer) {
+            if state.phase == centurions_core::Phase::Combat
+                && let Some(combat) = &state.combat
+            {
+                let origin = origin(state, ui).unwrap_or((0, 0));
+                let center = if large { 7 } else { 5 };
+                let (cx, cy) = combat
+                    .active_body()
+                    .filter(|body| (0..6).contains(body))
+                    .and_then(|body| combat.squad.pos.get(body as usize))
+                    .map_or((center, center), |pos| (pos.0 - origin.0, pos.1 - origin.1));
+                let sector = arrow_sector(viewport, pointer, cx, cy);
+                let cell_x = ((pointer.x - viewport.x) as i16) / 32;
+                let cell_y = ((pointer.y - viewport.y) as i16) / 32;
+                let base =
+                    if (cx - 1..=cx + 1).contains(&cell_x) && (cy - 1..=cy + 1).contains(&cell_y) {
+                        WALK_ARROW_BASE
+                    } else {
+                        COMBAT_ARROW_BASE
+                    };
+                return base + sector;
+            }
+            if state.phase == centurions_core::Phase::Exploration
+                && let Some(position) = &state.exploration
+                && position.presentation.is_none()
+            {
+                let (ox, oy) = crate::layout::outdoor_origin(position.x, position.y, large);
+                let cx = (position.x - ox) as i16;
+                let cy = (position.y - oy) as i16;
+                return WALK_ARROW_BASE + arrow_sector(viewport, pointer, cx, cy);
+            }
+        }
+    }
+    DEFAULT_CURSOR
+}
+
+/// Draws the active Cargo Pod colour cursor at `pointer` and hides the host pointer while it is
+/// shown.
+///
+/// Original: ToolBoxInit, combatinfo, updatespell, updatearrow
 pub fn draw_peek_cursor(
     state: &Session,
     assets: &crate::assets::Assets,
     ui: &UiState,
     pointer: Option<Vec2>,
+    map_unobstructed: bool,
 ) {
-    let counting = ui
-        .targeting
-        .count_cursor
-        .take()
-        .and_then(|id| assets.count_cursors.get(&id));
-    let shield = assets
-        .shield_cursor
-        .as_ref()
-        .filter(|_| ui.combat_view.shield(state))
-        .or(counting);
-    show_mouse(shield.is_none());
-    if let (Some((texture, hotspot)), Some(point)) = (shield, pointer) {
+    let cursor = pointer.and_then(|point| {
+        let id = active_cursor_id(state, ui, point, map_unobstructed);
+        assets
+            .cursors
+            .get(&id)
+            .or_else(|| assets.cursors.get(&DEFAULT_CURSOR))
+            .map(|entry| (entry, point))
+    });
+    show_mouse(cursor.is_none());
+    if let Some(((texture, hotspot), point)) = cursor {
         draw_texture(
             texture,
             point.x - f32::from(hotspot.0),
@@ -339,25 +573,119 @@ pub fn draw_peek_cursor(
     }
 }
 
-/// The battlefield cell at the view's top left: the playback's view while it
-/// runs, otherwise centred on the panned point or the selected body.
+/// The battlefield cell at the view's top left: the playback's view while it runs,
+/// otherwise the origin the view last followed, or before it has followed this battle the
+/// origin centred on the body whose turn it is.
 pub fn origin(state: &Session, ui: &UiState) -> Option<(i16, i16)> {
     if let Some(origin) = ui.playback.as_ref().and_then(|playback| playback.view) {
         return Some(origin);
     }
-    let live = state.combat.as_ref()?;
-    let body = ui.combat_view.selected(state)?;
-    let c = live;
-    let point = if ui.combat_view.turn == Some((live.combat_round, live.battle_order_index))
-        && let Some(point) = ui.combat_view.point
-    {
-        point
-    } else if crate::acting::is_warrior_body(body) {
-        *c.squad.pos.get(body as usize)?
-    } else {
-        *c.roster.mon_pos.get((body - 10) as usize)?
+    let c = state.combat.as_ref()?;
+    match ui.combat_view.field.origin {
+        Some(origin) => Some(origin),
+        None => Some(centered(c, place(c, c.active_body()?)?, ui.large_field())),
+    }
+}
+
+/// Brings the view up to date with the session, once a frame and after each command. The view
+/// keeps its origin until something recentres it: the playback while it runs; at the start of
+/// each turn, the body whose turn it is when it stands outside the window; a warrior's step, on
+/// the warrior; an action that leaves the warrior outside the window, centerstage(0) on the
+/// battle-order cursor's body, which the panel then shows, centring on it if it still stands;
+/// and the view controls. A battle begins centred on the body whose turn it is.
+///
+/// Original: getup, combat, combatchoice
+pub fn follow(state: &Session, ui: &mut UiState) {
+    let Some(c) = state.combat.as_ref() else {
+        ui.combat_view.field = Field::default();
+        return;
     };
-    Some(centered(c, point, ui.large_field()))
+    if let Some(origin) = ui.playback.as_ref().and_then(|playback| playback.view) {
+        ui.combat_view.field.origin = Some(origin);
+        return;
+    }
+    let large = ui.large_field();
+    let cursor = ui.targeting.cursor;
+    let view = &mut ui.combat_view;
+    let field = view.field;
+    let turn = (c.combat_round, c.battle_order_index);
+    let actor = c.active_body();
+    let actor_place = actor.and_then(|body| place(c, body));
+    let warrior = actor
+        .filter(|body| crate::acting::is_warrior_body(*body))
+        .and_then(|body| Some((actor_place?, state.warriors.get(body as usize)?)))
+        .map(|(point, warrior)| (point, warrior.record().action_points().unwrap_or(0)));
+    let Some(mut origin) = field
+        .origin
+        .or_else(|| Some(centered(c, actor_place?, large)))
+    else {
+        return;
+    };
+    if field.turn != Some(turn) {
+        if let Some(point) = actor_place
+            && !in_window(origin, point, large)
+        {
+            origin = centered(c, point, large);
+            view.stepped = None;
+        }
+    } else if let (Some((point, points)), Some((before, points_before))) = (warrior, field.actor) {
+        if point != before {
+            origin = centered(c, point, large);
+            view.stepped = None;
+        } else if points != points_before && !in_window(origin, point, large) {
+            let aim = view
+                .aim
+                .filter(|_| view.turn == Some(turn))
+                .unwrap_or(c.battle_order_index);
+            if let Some(&body) = c.battle_order.get(aim).filter(|body| **body != -1) {
+                view.begin_turn(c);
+                view.aim = Some(aim);
+                view.body = Some(body);
+                view.information = true;
+                view.shown = None;
+                view.stepped = Some(body);
+                if let Some(point) = standing_point(state, c, body, cursor, large) {
+                    origin = centered(c, point, large);
+                }
+            }
+        }
+    }
+    if let Some(point) = field.centre {
+        origin = centered(c, point, large);
+    }
+    view.field = Field {
+        origin: Some(origin),
+        centre: None,
+        turn: Some(turn),
+        actor: warrior,
+    };
+}
+
+/// Whether a body's place lies inside the window the field shows: view columns 1 to 12 and
+/// rows 1 to 11 of the large field, columns and rows 1 to 7 of the small one.
+///
+/// Original: inwindow
+pub fn in_window(origin: (i16, i16), point: (i16, i16), large: bool) -> bool {
+    let large = i16::from(large);
+    (1..8 + 5 * large).contains(&(point.0 - origin.0))
+        && (1..8 + 4 * large).contains(&(point.1 - origin.1))
+}
+
+/// The origin center gives the view for a body at `point`: unchanged while the body stands in
+/// view cells 1 to 8 on both axes, otherwise centred on it.
+///
+/// Original: center
+pub fn center(
+    c: &centurions_core::combat::Combat,
+    origin: (i16, i16),
+    point: (i16, i16),
+    large: bool,
+) -> (i16, i16) {
+    if (1..=8).contains(&(point.0 - origin.0)) && (1..=8).contains(&(point.1 - origin.1)) {
+        origin
+    } else {
+        centered(c, point, large)
+    }
 }
 
 /// The view origin that puts a tactical position at the view's centre cell, cell 7 across and
@@ -539,8 +867,10 @@ pub fn draw_automatic(
     }
 }
 
-/// Draws up to 12 of the acting warrior's weapons from the current page under
-/// their category headings, with ammunition counts.
+/// Draws changeweapon's menu for the acting warrior from the current page, at the change-weapon
+/// control.
+///
+/// Original: changeweapon
 pub fn draw_weapons(
     state: &Session,
     assets: &crate::assets::Assets,
@@ -550,86 +880,19 @@ pub fn draw_weapons(
     let Ok(member) = centurions_core::combat::controls::actor(state) else {
         return;
     };
-    let Ok(slots) = centurions_core::combat::controls::weapons(state) else {
+    let Ok(rows) = crate::weapon_menu::rows(&state.warriors[member], assets) else {
         return;
     };
-    let inventory = state.warriors[member].inventory().unwrap_or_default();
-    let mut rows = Vec::new();
-    let mut category = None;
-    for slot in slots.into_iter().skip(ui.page).take(12) {
-        let item = &inventory[slot];
-        let kind = (item.category_code() as i8).unsigned_abs();
-        if category != Some(kind) {
-            let address = if kind == 15 { 0x403d28 } else { 0x403cfc };
-            rows.push((
-                assets.game_text.text(address, true).unwrap_or_default(),
-                None,
-                false,
-            ));
-            category = Some(kind);
-        }
-        let amount = i16::from_be_bytes([item.0[2], item.0[3]]);
-        let mut label = assets.name(item.id());
-        if kind == 15 || amount > 0 {
-            let prefix = assets
-                .game_text
-                .text(if kind == 15 { 0x403d22 } else { 0x403cfa }, false)
-                .unwrap_or_default();
-            let suffix = assets
-                .game_text
-                .text(if kind == 15 { 0x403d1c } else { 0x403cf4 }, false)
-                .unwrap_or_default();
-            label.push_str(&format!("{prefix}{amount}{suffix}"));
-        }
-        rows.push((label, Some(slot), item.equipped() != 0));
-    }
-    let width = rows
-        .iter()
-        .map(|(label, _, _)| measure_text(label, Some(&assets.menu_font), 12, 1.).width)
-        .fold(180., f32::max)
-        + 30.;
-    let height = rows.len() as f32 * 18. + 8.;
-    let rect = Rect::new(
-        (726. - width).max(0.),
-        (456. - height).max(20.),
-        width,
-        height,
-    );
-    draw_rectangle(rect.x + 3., rect.y + 3., rect.w, rect.h, BLACK);
-    draw_rectangle(
-        rect.x,
-        rect.y,
-        rect.w,
-        rect.h,
-        Color::from_rgba(238, 238, 238, 255),
-    );
-    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1., BLACK);
-    for (row, (label, slot, checked)) in rows.iter().enumerate() {
-        let row_rect = Rect::new(
-            rect.x + 1.,
-            rect.y + 4. + row as f32 * 18.,
-            rect.w - 2.,
-            18.,
-        );
-        assets.menu_text(
-            label,
-            row_rect.x + 23.,
-            row_rect.y + 13.,
-            12,
-            if slot.is_some() { BLACK } else { GRAY },
-        );
-        if *checked {
-            assets.menu_text("✓", row_rect.x + 5., row_rect.y + 13., 12, BLACK);
-        }
-        if let Some(slot) = slot {
-            controls.push(Control {
-                rect: row_rect,
-                enabled: true,
-                action: Action::Command(Command::SelectCombatWeapon { slot: *slot }),
-            });
-        }
-    }
+    let shown: Vec<_> = rows.into_iter().skip(ui.page).take(WEAPON_ROWS).collect();
+    let size = crate::weapon_menu::size(assets, &shown);
+    let at = vec2((726. - size.x).max(0.), (456. - size.y).max(20.));
+    crate::weapon_menu::draw(assets, &shown, at, controls, |slot| {
+        Action::Command(Command::SelectCombatWeapon { slot })
+    });
 }
+
+/// The rows of the combat weapon menu shown at once.
+pub const WEAPON_ROWS: usize = 14;
 
 /// Converts an in-map logical point using the same visible origin as targeting.
 pub fn map_position(state: &Session, ui: &UiState, pointer: Vec2) -> Option<(i16, i16)> {

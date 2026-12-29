@@ -40,9 +40,9 @@ impl Appearance {
         };
         Ok(first + item as i16 + offset)
     }
-    /// Answers a click in the picker: choose a figure or portrait, switch to another
-    /// squad member, or turn to the next page (wrapping to the first, and from a page that lacks
-    /// a portrait).
+    /// Answers a click in the picker: choose a figure or portrait, installed or not, switch to
+    /// another squad member, or turn to the next page (wrapping to the first, and from a page that
+    /// lacks a portrait).
     ///
     /// Original: portrait, iconpicture
     pub fn handle(&mut self, item: usize, content: &Content) -> Result<Vec<Event>, RuleError> {
@@ -79,14 +79,21 @@ impl Appearance {
         }
     }
     /// Draws the appearance dialog: the page of figures or portraits and its labels, each squad
-    /// member's current choice, and the selected warrior's name, gender and race. The portrait
+    /// member's current choice, and the selected warrior's name, gender and race. Every cell takes
+    /// a click, an empty one as well. The portrait
     /// picker shows each member's portrait in the first column of figures and the icon in the
     /// second; the icon picker the other way round.
     ///
     /// Original: portrait, iconpicture
     pub fn draw(&self, assets: &Assets, controls: &mut Vec<Control>) {
         let origin = picker::ORIGIN;
-        draw_rectangle(origin.x, origin.y, 640., 460., BLACK);
+        let background = assets
+            .dialog_backgrounds
+            .get(&170)
+            .copied()
+            .unwrap_or(Color::from_rgba(0x33, 0x33, 0x00, 255));
+        crate::story_dialogs::double_box_frame(Rect::new(origin.x, origin.y, 640., 460.));
+        draw_rectangle(origin.x, origin.y, 640., 460., background);
         let actor = &self.draft.warriors[self.draft.char_select_new];
         let subject = Subject {
             race: actor.record().race().unwrap_or(0),
@@ -110,9 +117,7 @@ impl Appearance {
                 let image = id.and_then(|id| figures.get(&id));
                 let selected = self.portrait && id == Some(subject.portrait);
                 picker::draw_cell(assets, picker, image, rect, selected);
-                if image.is_some() {
-                    controls.push(control(rect, number));
-                }
+                controls.push(control(rect, number));
             } else if (45..=56).contains(&number) {
                 let portrait = (number < 51) == self.portrait;
                 if let Some(w) = self.draft.warriors.get((number - 45) % 6) {

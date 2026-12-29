@@ -79,11 +79,14 @@ pub(super) fn execute(
             state.exploration = Some(Exploration::authored(scenario.opening_map, opening));
             // A new game rebuilds the bestiary menu.
             state.update_monster_menu(content);
-            Ok(vec![Event::MissionEntered {
-                title: opening.name.clone(),
-                x: opening.start.0,
-                y: opening.start.1,
-            }])
+            Ok(vec![
+                Event::Feedback(crate::feedback::stage_name_flash(&opening.name)),
+                Event::MissionEntered {
+                    title: opening.name.clone(),
+                    x: opening.start.0,
+                    y: opening.start.1,
+                },
+            ])
         }
         Command::Move { dx, dy } => {
             if state.phase == Phase::Combat {

@@ -232,6 +232,7 @@ pub(super) fn enemy_globals(state: &Session) -> EnemyGlobals {
             .as_ref()
             .map(|position| position.event_headers.clone()),
         warrior_table: Some(state.globals.warrior_table.clone()),
+        bare_hand_bonus: state.globals.character_bare_hand_bonus,
     }
 }
 /// Gives the globals back to the party's state after the monster has fired or cast.

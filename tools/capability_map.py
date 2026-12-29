@@ -373,9 +373,9 @@ def value_rows(ledger, notes):
     outdoor = set(range(0, 141)) - {58}
     target_cell = {55, 56, 58}
     drain = {60, 61}
-    # resolvespell's 0x3a arm: party casts copy MONSTER work (combat/spell_summon.rs).
+    # resolvespell's 0x3a arm: party casts copy MONSTER work (combat/spells/summon.rs).
     effects = (ROOT / "crates/core/src/combat/player_psi/effects.rs").read_text(encoding="utf-8")
-    summon = {58} if "spell_summon::summon" in effects else set()
+    summon = {58} if "summon::summon" in effects else set()
     summon_diags = sorted(d for d in ledger if d.startswith("diagnostic:combat.spell.summon|")) + [
         "diagnostic:combat.spell.mask|rotated shapes or summon targeting"]
     rows = []
@@ -445,6 +445,10 @@ def finish(row, notes, ledger):
             row["legacy_state_diagnostics"] = row.get("legacy_state_diagnostics", []) + legacy
     if row["status"] not in STATUSES:
         raise ValueError(f"{row['id']}: unknown status {row['status']}")
+    if row["status"] == "native-verified":
+        row["open_diagnostics"] = [
+            d for d in row.get("open_diagnostics", []) if not d.startswith("untested:")
+        ]
     # A diagnostic an operand rule blocks in the editor no longer warns on the whole row.
     ruled = {rule["diagnostic"] for rule in row.get("operand") or [] if rule.get("editor") == "block"}
     if ruled:

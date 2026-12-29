@@ -27,6 +27,12 @@ const ORIGIN: f32 = 128.;
 /// The left edge of the message area's text: the window's origin plus the offset of
 /// the readouts.
 const READOUT_ORIGIN: f32 = 160.;
+/// The firing toggle beside the weapon (CNTL 177).
+const TOGGLE_BUTTON: Rect = Rect::new(45., 526., 16., 34.);
+/// The weapon in hand, which casts its scan (CNTL 149).
+const WEAPON_BUTTON: Rect = Rect::new(7., 526., 34., 34.);
+/// The item slots a warrior record holds.
+const INVENTORY_SLOTS: usize = 128;
 /// The item the panel shows when a body holds no weapon.
 const NO_WEAPON_ICON: i16 = 7002;
 /// The entry of the warnings list that names the attack of a body with no weapon.
@@ -67,6 +73,56 @@ pub(super) fn draw_combat_information(
     }
     if let Some(warrior) = state.warriors.get(body as usize) {
         draw_warrior(content, assets, ui, warrior);
+        if combat.active_body() == Some(body) {
+            raise_weapon_buttons(content, assets, warrior.record(), combat.in_spell);
+        }
+    }
+}
+
+/// Raises the buttons beside the weapon for the warrior whose turn it is: the firing toggle
+/// while he carries a missile weapon, and the weapon itself while the weapon in hand casts a
+/// scan or is of class 15, the carried weapon still holds a charge and no spell is being aimed.
+/// The carried weapon is the first worn item of that id; with none, the item past the last is
+/// read.
+///
+/// Original: combatupdate2
+fn raise_weapon_buttons(
+    content: &Content,
+    assets: &Assets,
+    record: WarriorRecord<'_>,
+    in_spell: i16,
+) {
+    if record.equipped_weapon().unwrap_or(0) != 0 {
+        super::bevel::draw_edge(assets, TOGGLE_BUTTON, true);
+    }
+    let weapon = if record.toggle() {
+        record.equipped_weapon()
+    } else {
+        record.melee_weapon()
+    }
+    .unwrap_or(0);
+    let Ok(definition) = centurions_core::ammunition::definition(content, weapon) else {
+        return;
+    };
+    let definition = ItemDefinition(&definition);
+    if definition.spell().unwrap_or(0) <= 1100 && definition.item_type().unwrap_or(0) != 15 {
+        return;
+    }
+    let id = definition.description_id().unwrap_or(0);
+    let count = usize::try_from(record.item_count().unwrap_or(0)).unwrap_or(0);
+    let slot = (0..count)
+        .find(|slot| {
+            let item = record.inventory_slot(*slot);
+            item.id() == id && item.equipped() != 0
+        })
+        .unwrap_or(count);
+    let charge = if slot < INVENTORY_SLOTS {
+        record.inventory_slot(slot).charge().unwrap_or(0)
+    } else {
+        0
+    };
+    if charge != 0 && in_spell == 0 {
+        super::bevel::draw_edge(assets, WEAPON_BUTTON, true);
     }
 }
 

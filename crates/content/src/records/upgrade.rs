@@ -18,13 +18,9 @@ impl<'a> UpgradeRecord<'a> {
     /// Whether the row can be raised: a special skill needs a rating of at least one
     /// and the Psi row needs a Psi school.
     pub fn can_increase(&self) -> Result<bool, ContentError> {
-        if (23..=31).contains(&self.selector)
+        Ok(!((23..=31).contains(&self.selector)
             && word(self.bytes, 0xf4 + usize::from(self.selector - 23) * 2)? < 1
-            || self.selector == 21 && word(self.bytes, PSI_SCHOOL)? == 0
-        {
-            return Ok(false);
-        }
-        Ok(true)
+            || self.selector == 21 && word(self.bytes, PSI_SCHOOL)? == 0))
     }
 
     /// How many times the row has been bought.

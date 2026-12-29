@@ -51,9 +51,10 @@ pub(crate) fn validate_selection(state: &Session) -> Result<(), RuleError> {
 
 /// Whether the warrior whose turn it is can try to disable or capture: the first special skill
 /// above zero, attacks above one, and an adjacent living opposing monster that is a working machine
-/// (mechanical state 1) or, with the second skill, one with the capture flag set.
+/// (mechanical state 1) or, with the second skill, one with the capture flag set. Nothing else the
+/// warrior is doing or choosing keeps the control from being offered.
 ///
-/// Original: checkformechanicalunits
+/// Original: updatecontrols, checkformechanicalunits
 pub fn available(state: &Session) -> bool {
     let Some(combat) = &state.combat else {
         return false;
@@ -66,14 +67,6 @@ pub fn available(state: &Session) -> bool {
     };
     let warrior = state.warriors[actor as usize].record();
     if state.phase != Phase::Combat
-        || state
-            .exploration
-            .as_ref()
-            .is_none_or(|p| p.presentation.is_some())
-        || state.psi_selection.is_some()
-        || state.medical_continuation.is_some()
-        || combat.firearm_selection.is_some()
-        || runtime::controlled_warrior(state).is_some()
         || warrior.spec(0).unwrap_or(0) <= 0
         || warrior.action_points().unwrap_or(0) <= 1
     {
@@ -110,13 +103,16 @@ pub fn begin(state: &mut Session) -> Result<Vec<Event>, RuleError> {
     }
     let combat = state.combat.as_mut().unwrap();
     combat.capture_actor = combat.active_body();
-    Ok(vec![
+    let member = combat.capture_actor.unwrap_or_default() as usize;
+    let mut events = crate::combat::controls::turn_hints(state, member)?;
+    events.extend([
         flash(0x4024de, -1, 5000),
         Event::Feedback(GameFeedback::Tutorial {
             first: 113,
             last: 115,
         }),
-    ])
+    ]);
+    Ok(events)
 }
 
 /// The event that flashes the text at `address` at a fixed spot on screen, with the given wait and

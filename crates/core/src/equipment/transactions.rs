@@ -1,4 +1,5 @@
 //! Moving items between warriors and the shop.
+use super::record_rules::wear_slot;
 use super::{
     collect_item, drop, item_definition, race_movement, remove_silently, unsupported, wear_silently,
 };
@@ -78,7 +79,16 @@ pub fn transfer(
         return Err(RuleError::Refused { feedback: vec![] });
     }
     admission(state, from, false)?;
-    if from == to || to >= state.warriors.len() {
+    let shop = state
+        .exploration
+        .as_ref()
+        .is_some_and(|p| p.presentation == Some(Presentation::Shop));
+    // In a shop only the second owner's pack, shown in place of the stock, trades with the left.
+    let second = state.globals.second_owner.map(usize::from);
+    if from == to
+        || to >= state.warriors.len()
+        || (shop && second.is_none_or(|second| second != from && second != to))
+    {
         return Err(RuleError::Refused { feedback: vec![] });
     }
     let mission = mission(state, content)?;
@@ -185,6 +195,7 @@ pub fn equip(
         slot,
         state.phase == Phase::Combat,
         Some(&state.globals.inventory_record),
+        true,
     )?;
     state.apply_equipment_globals(&result.global_writes)?;
     if let Some(record) = result.record.take() {
@@ -213,7 +224,7 @@ pub fn equip(
 }
 
 /// Weighs a warrior's load again when the shop window is showing, as the window does after the
-/// warrior's equipment changes.
+/// warrior's equipment changes; the last item in the pack stays loaded.
 ///
 /// Original: change
 fn reweigh_in_shop(
@@ -226,7 +237,7 @@ fn reweigh_in_shop(
         .as_ref()
         .is_some_and(|p| p.presentation == Some(Presentation::Shop))
     {
-        super::calculate_weight(&mut state.warriors[warrior], content)?;
+        super::weigh(state, content, warrior)?;
     }
     Ok(())
 }
@@ -272,4 +283,69 @@ pub fn unequip(
     let health = &mut state.globals.health_context;
     health.affected[warrior] = 1;
     Ok(events(result.sounds, result.warnings))
+}
+
+/// A choice from the Items window's list of the owner's items, the slot numbered by the menu
+/// item: an unchecked row is worn, and once wear has taken the item's place the slot is marked
+/// worn; a checked row is taken off. In a battle only the warrior whose turn it is may do either
+/// (warning 10). The pack is left as it lies, and wear and removeitem start from the retained item
+/// record. Returns the events and whether the item stays on after a checked row was chosen.
+///
+/// Original: showcondition, wear, removeitem
+pub(crate) fn wear_or_remove_listed(
+    state: &mut Session,
+    content: &Content,
+    owner: usize,
+    slot: usize,
+    checked: bool,
+) -> Result<(Vec<Event>, bool), RuleError> {
+    if state.phase == Phase::Combat
+        && state.combat.as_ref().and_then(combat::Combat::active_body) != Some(owner as i16)
+    {
+        let warning = crate::feedback::GameFeedback::Warning { index: 10 };
+        return Ok((vec![Event::Feedback(warning)], checked));
+    }
+    let land = mission(state, content)?;
+    let id = state.warriors[owner].record().inventory_slot(slot).id();
+    let in_combat = state.phase == Phase::Combat;
+    let mut result = if checked {
+        remove_silently(
+            &state.warriors[owner],
+            content,
+            land,
+            slot,
+            Some(&state.globals.inventory_record),
+        )?
+    } else {
+        wear_slot(
+            &state.warriors[owner],
+            content,
+            land,
+            slot,
+            in_combat,
+            Some(&state.globals.inventory_record),
+            true,
+        )?
+    };
+    state.apply_equipment_globals(&result.global_writes)?;
+    if let Some(record) = result.record.take() {
+        state.globals.inventory_record = record;
+    }
+    let mut effects = events(
+        result.sounds_before_level_message().to_vec(),
+        result.warnings.clone(),
+    );
+    effects.extend(result.level_message());
+    if result.changed {
+        state.globals.health_context.affected[owner] = 1;
+    }
+    let stays = checked && !result.changed;
+    if !checked && result.claimed {
+        let mut item = result.warrior.record().inventory_slot(slot);
+        item.0[9] = 1;
+        result.warrior.record_mut().set_inventory_slot(slot, &item);
+    }
+    state.warriors[owner] = result.warrior;
+    state.load_item(content, id)?;
+    Ok((effects, stays))
 }

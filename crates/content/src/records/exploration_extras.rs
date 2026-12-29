@@ -23,10 +23,6 @@ impl<'a> ExtraTable<'a> {
         let rest = self.0.get(start..).unwrap_or(&[]);
         &rest[..rest.len().min(Self::RECORD_BYTES)]
     }
-    /// Combat story effects select their EXTRA by the parameter's magnitude.
-    pub fn by_magnitude(&self, id: i16) -> Result<&'a [u8], ContentError> {
-        self.record(usize::from(id.unsigned_abs()))
-    }
 }
 
 /// EXTRA record for the map changes of opcodes 7, 12 and 13. Only the target

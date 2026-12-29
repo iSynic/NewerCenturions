@@ -20,6 +20,18 @@ pub(crate) fn hold_fatigue(fatigue: i16) -> i16 {
     fatigue.clamp(4, 135)
 }
 
+/// A fatigue the story writes is held between 4 and 135 outside battle and kept as written during
+/// one, until the battle ends.
+///
+/// Original: updatefat
+pub(crate) fn settle_fatigue(fatigue: i16, in_battle: bool) -> i16 {
+    if in_battle {
+        fatigue
+    } else {
+        hold_fatigue(fatigue)
+    }
+}
+
 /// Lets time pass on the land by a number of ticks of so many minutes each. When the minutes reach
 /// an hour, party buffs wear off, the warriors are reduced outdoors, fatigue rises and psi energy
 /// returns. At hour 24 the day turns and the calendar is scanned, and at hour 12 the warriors
@@ -91,7 +103,10 @@ pub(crate) fn advance(
         }
         position.minute -= 60;
         position.hour = position.hour.wrapping_add(1);
-        position.fatigue = hold_fatigue(position.fatigue.saturating_add(1));
+        // The hour's fatigue is not added during a battle.
+        if state.phase != Phase::Combat {
+            position.fatigue = hold_fatigue(position.fatigue.wrapping_add(1));
+        }
         for warrior in &mut state.warriors {
             let bytes = &mut warrior.bytes;
             let energy = WarriorRecord::from_bytes(bytes).psi_points()?;

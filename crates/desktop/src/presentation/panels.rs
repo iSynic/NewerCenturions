@@ -1,7 +1,6 @@
 //! Panels presentation.
 use super::{Action, Control, Inspection, UiState};
 use crate::assets::Assets;
-use centurions_content::Warrior;
 use centurions_core::{Command, Session};
 use macroquad::prelude::*;
 
@@ -14,10 +13,13 @@ pub(super) fn draw_clinic(
     placement: crate::placement::Placement,
     member: usize,
     percent: i16,
+    class_label: bool,
     controls: &mut Vec<Control>,
 ) {
     let origin = placement.clinic();
+    let size = assets.dialog_sizes[&159];
     let item = |number: usize| assets.dialog_rect_at(159, number, origin);
+    crate::story_dialogs::double_box_frame(Rect::new(origin.x, origin.y, size.x, size.y));
     assets.draw_dialog_at(159, origin);
     for number in [6, 7, 11, 15, 16, 17, 18, 20, 21, 22] {
         controls.push(Control {
@@ -69,12 +71,17 @@ pub(super) fn draw_clinic(
         );
     }
     let rect = item(14);
-    if let Some(portrait) = assets
-        .portraits
-        .get(&warrior.record().portrait().unwrap_or(0))
-    {
-        crate::assets::texture_in(portrait, rect);
-    }
+    crate::portrait::plot(
+        assets,
+        warrior,
+        rect.point(),
+        &crate::portrait::Marks {
+            class_label,
+            conditions: None,
+            automatic: false,
+            in_combat: false,
+        },
+    );
     let health = warrior.record().stamina().unwrap_or(0);
     if health < 1 {
         for id in [2019, if health < -9 { 2015 } else { 177 }] {
@@ -190,21 +197,6 @@ pub(super) fn draw_survivors(state: &Session, assets: &Assets, controls: &mut Ve
     );
 }
 
-/// The reserve ammunition in the pack for the warrior's equipped weapon.
-pub(super) fn equipped_ammunition_reserve(state: &Session, warrior: &Warrior) -> i32 {
-    let weapon = warrior.record().equipped_weapon().unwrap_or(0);
-    warrior
-        .inventory()
-        .unwrap_or_default()
-        .iter()
-        .find(|item| item.id() == weapon && item.equipped() == 1)
-        .and_then(|item| item.ammunition_id().ok())
-        .filter(|ammunition| (200..400).contains(ammunition))
-        .map(|ammunition| (ammunition - 200) as usize)
-        .and_then(|index| state.ammunition.get(index))
-        .copied()
-        .unwrap_or(0)
-}
 /// DLOG 160 over the field: one 32-pixel header and one row per named ability.
 ///
 /// Original: showspecial

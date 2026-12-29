@@ -221,16 +221,14 @@ fn process_action(
     }
     combat.todo_queue.finish();
     state.globals.death_processing.doing_queue = 0;
-    if !combat.kill_counts.has_remaining() {
-        return finish_victory(state, content);
-    }
     if resume_turn {
         return select_turn(state, content, false);
     }
-    if actor >= 10
-        || state.warriors[actor as usize].record().action_points()? < 2
-        || combat.active_body().is_none() && !combat.body_alive(&state.warriors, actor)
-    {
+    if !combat.kill_counts.has_remaining() {
+        return finish_victory(state, content);
+    }
+    let spent = actor >= 10 || state.warriors[actor as usize].record().action_points()? < 2;
+    if spent || combat.active_body().is_none() && !combat.body_alive(&state.warriors, actor) {
         return end_turn(state, content);
     }
     Ok(vec![])
@@ -412,6 +410,7 @@ pub(crate) fn finish_death_story(
             state.combat_story = story.parent.map(|parent| *parent);
             return super::movement_return::resume(state, content, *caller);
         }
+        let mut getup_events = vec![];
         if !story.direct
             && let Some(queue) = state.globals.outer_todo_queue.as_mut()
         {
@@ -421,6 +420,11 @@ pub(crate) fn finish_death_story(
             queue.acknowledge()?;
             queue.finish();
             state.globals.death_processing.doing_queue = 0;
+            if story.resume_turn {
+                getup_events.extend(super::out_of_combat_getup::resume_after_queue(
+                    state, content,
+                )?);
+            }
         }
         // Child combat replaces the global roster. The outer reward sees count zero.
         for item in &mut state.booty_list {
@@ -434,15 +438,12 @@ pub(crate) fn finish_death_story(
         state.battle_npc = story.outer_npc;
         state.combat_story = story.parent.map(|parent| *parent);
         state.exploration.as_mut().unwrap().presentation = Some(Presentation::Loot);
-        let mut events = if state.ordinary_battle_rewards.is_some()
-            || state.selected_battle_treasure.is_some()
-        {
-            vec![]
-        } else {
-            vec![Event::Sound {
+        let mut events = getup_events;
+        if state.ordinary_battle_rewards.is_none() && state.selected_battle_treasure.is_none() {
+            events.push(Event::Sound {
                 resource_id: crate::feedback::BOOTY_SOUND,
-            }]
-        };
+            });
+        }
         events.extend(finish_battle_wrapper(state, content)?);
         Ok(events)
     }

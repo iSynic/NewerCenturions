@@ -105,7 +105,7 @@ impl Inventory {
                 10,
                 match color {
                     205 => RED,
-                    409 => BLUE,
+                    409 => super::BLUE_COLOR,
                     341 => GREEN,
                     _ => BLACK,
                 },

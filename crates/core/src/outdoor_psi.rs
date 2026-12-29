@@ -176,12 +176,21 @@ fn resolve(state: &mut Session, content: &Content) -> Result<Vec<Event>, RuleErr
     let packet = state.globals.spell_info.clone();
     let identity = state.globals.cast_identity;
     let mut events = vec![];
-    if pending.item.is_none() {
+    // A spell chosen from the scan menu or psi memory becomes the caster's last cast; in the field
+    // the caster is always the selected warrior.
+    if state.globals.memory_spell == 1 {
+        let row = pending.actor * 80 + 72;
         let memory = &mut state.globals.define_spells;
         for (index, value) in identity.into_iter().chain([pending.power]).enumerate() {
-            let offset = pending.actor * 80 + 72 + index * 2;
-            memory[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+            let offset = row + index * 2;
+            memory
+                .get_mut(offset..offset + 2)
+                .ok_or("psi memory row missing")?
+                .copy_from_slice(&value.to_be_bytes());
         }
+        state.globals.memory_spell = 0;
+    }
+    if pending.item.is_none() {
         let outcome = story_spell::resolve_party_outdoors(
             state,
             content,

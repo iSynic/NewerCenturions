@@ -11,8 +11,11 @@ use crate::{
 /// first. A command that is not part of a targeting exchange clears the pending target quantity.
 pub(super) fn check(command: &Command, state: &mut Session) -> Result<(), RuleError> {
     // Sight is taken whenever the field map is drawn, and the music changes track on its own,
-    // whatever question is open.
-    if matches!(command, Command::RevealSight | Command::ChangeMusic { .. }) {
+    // whatever question is open; the Load and Save chooser opens over any of them.
+    if matches!(
+        command,
+        Command::RevealSight | Command::ChangeMusic { .. } | Command::FilePrep
+    ) {
         return Ok(());
     }
     if state.out_of_combat_walk_choice.is_some() {
@@ -168,6 +171,7 @@ pub(super) fn check(command: &Command, state: &mut Session) -> Result<(), RuleEr
                 | Command::RequestCombatEscape
                 | Command::EscapeCombat
                 | Command::SelectCombatWeapon { .. }
+                | Command::CloseCombatWeapons
                 | Command::CastPsi { .. }
                 | Command::PressPsi
                 | Command::BeginPsiTargeting { .. }
@@ -208,6 +212,7 @@ pub(super) fn check(command: &Command, state: &mut Session) -> Result<(), RuleEr
                 | Command::InspectInventory { .. }
                 | Command::OpenInventory { .. }
                 | Command::SwitchInventoryOwner { .. }
+                | Command::SwitchStripOwner { .. }
                 | Command::ScrollInventory { .. }
                 | Command::HighlightInventoryRow { .. }
                 | Command::ShowItemInformation { .. }
@@ -223,6 +228,9 @@ pub(super) fn check(command: &Command, state: &mut Session) -> Result<(), RuleEr
                 | Command::DropToCrate { .. }
                 | Command::JoinItems { .. }
                 | Command::SplitItem { .. }
+                | Command::PressWeapon { .. }
+                | Command::ChangeWeapon { .. }
+                | Command::ChooseListedItem { .. }
                 | Command::TakeLoot { .. }
                 | Command::StoreLoot { .. }
                 | Command::KeepCurrentSpells

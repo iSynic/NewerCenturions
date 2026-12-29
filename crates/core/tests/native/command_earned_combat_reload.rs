@@ -28,14 +28,10 @@ use support::checkpoint;
 fn replay_historical_prefix(fixture: &Value, case: &Value, content: &Content) -> Option<Session> {
     let index = case.n::<usize>("foundation");
     let receipt = native_common::earned_receipt("earned-combat-reload", index);
-    let commands = receipt.array("commands");
-    let ordered_events = receipt.array("ordered_events");
-    assert_eq!(ordered_events.len(), commands.len());
     let mut state = native_common::earned_start(&receipt);
     state.validate(content).unwrap();
     state = checkpoint(&state, content, &format!("prefix-start-{index}"));
-    for (step, (command, recorded)) in commands.iter().zip(ordered_events).enumerate() {
-        let command: Command = serde_json::from_value(command.clone()).unwrap();
+    for (step, command, recorded) in native_common::earned_steps(&receipt) {
         let before = state.clone();
         let result = apply(command.clone(), &mut state, content);
         if let Ok(events) = &result
@@ -85,12 +81,7 @@ fn replay_historical_prefix(fixture: &Value, case: &Value, content: &Content) ->
             return None;
         }
         let events = result.unwrap();
-        let expected = native_common::prefix_result_events(
-            &before,
-            &state,
-            &command,
-            serde_json::from_value(recorded.clone()).unwrap(),
-        );
+        let expected = native_common::prefix_result_events(&before, &state, &command, recorded);
         assert_eq!(events, expected, "foundation {index} command {step}");
         if state.medical_continuation.is_some() {
             state = checkpoint(&state, content, &format!("prefix-medical-{index}"));

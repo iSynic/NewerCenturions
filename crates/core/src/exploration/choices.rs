@@ -259,15 +259,15 @@ pub fn cancel_menu(state: &mut Session, content: &Content) -> Result<Vec<Event>,
     }
     let position = state.exploration.as_mut().unwrap();
     let script = position.script.as_ref().unwrap();
-    // A menu chosen by hand skips the script's menu backstep.
+    // A menu chosen by hand skips the script's menu backstep. The backstep is taken even when
+    // the last step had no direction, so it still breaks camp and leaves the clinic and shop.
     let backstep =
         matches!(position.presentation, Some(Presentation::Typed { .. })) || !script.item_return;
-    let mut events =
-        if state.phase == Phase::Exploration && backstep && position.last_move != [0; 2] {
-            super::boat::move_party(state, -1)?
-        } else {
-            vec![]
-        };
+    let mut events = if state.phase == Phase::Exploration && backstep {
+        super::boat::move_party(state, -1)?
+    } else {
+        vec![]
+    };
     let position = state.exploration.as_mut().unwrap();
     position.presentation = None;
     position.script = None;

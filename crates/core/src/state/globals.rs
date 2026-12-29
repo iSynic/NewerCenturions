@@ -269,6 +269,15 @@ pub struct Globals {
     /// last action point. Zero at launch (schema 63).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub reload_shot: i16,
+    /// Set when a warrior on automatic found nothing his firearm reaches, so that he takes up his
+    /// melee weapon when he next moves beside an enemy; cleared as each body's turn comes up.
+    /// Clear at launch.
+    #[serde(default, skip_serializing_if = "is_clear")]
+    pub nothing_in_reach: u8,
+    /// The member whose pack the shop window shows on the right in place of the stock, chosen
+    /// on the right member strip; none while the stock shows. None at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_owner: Option<u8>,
 }
 
 /// Whether a flag is clear, so it can be left out of a save.
@@ -398,6 +407,8 @@ impl Globals {
             fast_spell: 0,
             memory_spell: 0,
             reload_shot: 0,
+            nothing_in_reach: 0,
+            second_owner: None,
         }
     }
 }

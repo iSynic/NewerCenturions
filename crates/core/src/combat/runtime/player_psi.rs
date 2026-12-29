@@ -87,6 +87,22 @@ pub(super) fn player_psi_target(
     if let Some(combat) = state.combat.as_mut() {
         combat.target_picks.enter(0, 1);
     }
+    let loaded_rounds = state
+        .globals
+        .loaded_items
+        .item
+        .as_deref()
+        .map(|item| centurions_content::records::ItemDefinition(item).rounds_per_shot())
+        .transpose()?
+        .unwrap_or(0);
+    let loaded_charge_weight = state
+        .globals
+        .loaded_items
+        .weapon
+        .as_deref()
+        .map(|weapon| centurions_content::records::ItemDefinition(weapon).charge_weight())
+        .transpose()?
+        .unwrap_or(0);
     let mut events = crate::combat::player_psi::cast_with_buffs(
         state.combat.as_mut().unwrap(),
         &mut state.warriors,
@@ -113,6 +129,25 @@ pub(super) fn player_psi_target(
             refresh: Some((&content.items, &mut state.globals.loaded_items)),
         },
     )?;
+    // Picking a location target always deducts the loaded weapon's rounds and
+    // charge weight from the first inventory slot, even while casting a scan.
+    if target.is_some()
+        && loaded_rounds != 0
+        && centurions_content::records::SpellInfoRecord(&state.combat.as_ref().unwrap().spell_info)
+            .requires_area_mask()
+    {
+        let warrior = &mut state.warriors[actor as usize];
+        let remaining = warrior
+            .record()
+            .inventory_quantity(0)?
+            .wrapping_sub(loaded_rounds);
+        warrior.record_mut().set_inventory_quantity(0, remaining);
+        let load = warrior
+            .record()
+            .load()?
+            .wrapping_sub(loaded_rounds.wrapping_mul(loaded_charge_weight));
+        warrior.record_mut().set_load(load);
+    }
     state.commit_alias_writes()?;
     // The target marks clear when the cast starts and again when it ends.
     if let Some(combat) = state.combat.as_mut() {

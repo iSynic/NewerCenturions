@@ -108,6 +108,16 @@ impl Application {
         }
         if let Some(order) = &self.selection.order {
             controls.clear();
+            assets.panel(220, crate::layout::MESSAGE);
+            if let Some(text) = assets.warnings.get(32) {
+                assets.wrapped_color(
+                    text,
+                    crate::layout::MESSAGE_TEXT,
+                    12,
+                    crate::assets::line_height(12),
+                    YELLOW,
+                );
+            }
             for (member, _) in state.warriors.iter().enumerate() {
                 let rect = crate::layout::row(member);
                 if let Some(i) = order.iter().position(|m| *m == member)

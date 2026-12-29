@@ -1,5 +1,8 @@
 //! Reads an original saved game, and projects a session into the original
-//! Data I1 layout, without writing either file.
+//! Data I1 layout, without writing either file. Holds the steps a load takes
+//! around either kind of saved game: the party lost when a game is in play, the
+//! scenario the save names, and the old-format check on the loaded party.
+use crate::feedback::GameFeedback;
 use crate::{LevelState, MapState, RandomState, RuleError, Session};
 use centurions_content::{Content, InventoryRecord, Warrior, span, ui};
 use serde::{Deserialize, Serialize};
@@ -228,10 +231,102 @@ fn level(
     ))
 }
 
+/// The refusal a load gives for a saved game whose scenario is not installed.
+fn missing_scenario() -> RuleError {
+    RuleError::Refused {
+        feedback: vec![GameFeedback::Warning { index: 69 }],
+    }
+}
+
+/// Whether a load was refused because the saved game's scenario is not installed (warning 69),
+/// before or after the party was lost.
+///
+/// Original: load
+pub fn scenario_missing(error: &RuleError) -> bool {
+    matches!(error, RuleError::Refused { feedback } | RuleError::RefusedAfterEffects { feedback }
+        if feedback.as_slice() == [GameFeedback::Warning { index: 69 }])
+}
+
+/// Refuses a saved game whose scenario is not installed with warning 69, before anything of the
+/// save is taken.
+///
+/// Original: load
+pub fn require_scenario(content: &Content, name: &str) -> Result<(), RuleError> {
+    if content.scenario_names().iter().any(|known| known == name) {
+        return Ok(());
+    }
+    Err(missing_scenario())
+}
+
+/// A load while a game is in play loses the party before the saved game is read, as at the end
+/// of a mission but without the defeat sound. A load that then fails leaves the party lost.
+///
+/// Original: load, partyloss
+pub fn lose_party(state: &mut Session, content: &Content) -> Result<(), RuleError> {
+    crate::mission::end(state, content)
+}
+
+/// The messages that end the program after a load when any member of the loaded party is of the
+/// old format: every member is checked, then the two messages are shown in turn at (50, 40) with
+/// the error sound, each waiting for a click. An empty party is not checked.
+///
+/// Original: bandaid
+pub fn old_format_messages(state: &Session) -> Result<Vec<GameFeedback>, RuleError> {
+    let mut old = false;
+    for warrior in &state.warriors {
+        old |= warrior.old_format()?;
+    }
+    Ok(if old {
+        [0x401e70, 0x401e22]
+            .map(|address| GameFeedback::Flash {
+                address,
+                x: 50,
+                y: 40,
+                wait: 0,
+                sound: crate::feedback::ERROR_SOUND,
+            })
+            .to_vec()
+    } else {
+        Vec::new()
+    })
+}
+
 /// Imports an original saved game into a new session without changing the saved files.
 pub fn import(
     path: &Path,
     content: &Content,
+    random: &RandomState,
+    library: (u32, u64),
+) -> Result<Session, RuleError> {
+    import_over(path, content, None, random, library)
+}
+
+/// Imports an original saved game over the game in play: the party is lost first, and the saved
+/// game is read over what remains, so the values the save does not hold keep the ones the game
+/// had. The game in play is not changed.
+///
+/// Original: load, partyloss
+pub fn import_in_play(
+    path: &Path,
+    content: &Content,
+    live: &Session,
+) -> Result<Session, RuleError> {
+    import_over(
+        path,
+        content,
+        Some(live.clone()),
+        &live.random,
+        (live.library_random_seed, live.library_random_draws),
+    )
+}
+
+/// Reads an original saved game into a new session, or over `live` after losing its party.
+///
+/// Original: load
+fn import_over(
+    path: &Path,
+    content: &Content,
+    live: Option<Session>,
     random: &RandomState,
     library: (u32, u64),
 ) -> Result<Session, RuleError> {
@@ -253,8 +348,15 @@ pub fn import(
         .filter(|name| !name.is_empty())
         .ok_or("native save scenario identity missing")?;
     let selected_level = info.byte(0x44255f)?;
+    require_scenario(content, name)?;
     let context = content.context(Some(name), selected_level)?;
-    let mut state = Session::new(&context);
+    let mut state = match live {
+        Some(mut live) => {
+            crate::mission::end(&mut live, &context)?;
+            live
+        }
+        None => Session::new(&context),
+    };
     // Values the file omits keep their startup values, as after a load right
     // after launch.
     state.globals.boat = info.byte(0x442748)?;
@@ -267,7 +369,6 @@ pub fn import(
     state.warriors = (0..count)
         .map(|i| {
             let mut warrior = Warrior::read(&info.bytes(0x448aa0 + i as u32 * 3138, 3138)?)?;
-            warrior.require_current_format()?;
             if let Some(original) = content
                 .warriors
                 .iter()

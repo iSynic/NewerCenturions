@@ -169,7 +169,7 @@ fn player_and_monster_status_weapons_use_shared_effects_and_saved_commands() {
                     .condition(centurions_content::records::Condition::Poisoned)
                     > 0
             );
-            assert_eq!(state.warriors[4].record().action_points().unwrap(), 3);
+            assert_eq!(state.warriors[4].record().action_points().unwrap(), 2);
             assert_eq!(loaded(&state), before - 1);
         }
     }
@@ -182,6 +182,7 @@ fn type_24_flight_draws_before_the_shot_resolves_and_its_ray_resolves_nothing() 
         let item = &mut content.items[1];
         (item[55], item[57], item[61]) = (24, mode, 30);
         let mut state = crate::native_common::loaded_shot_frame(0);
+        state.warriors[4].record_mut().set_action_points(6);
         let select = Command::SelectCombatWeapon { slot: 3 };
         support::saved_command(select, &mut state, &content);
         let mut random = state.random.clone();

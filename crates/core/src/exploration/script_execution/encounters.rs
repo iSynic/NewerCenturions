@@ -1,6 +1,6 @@
 //! Encounter menus and the script branches that jump within them.
 use super::super::{active_table, present_menu, present_typed, unsupported};
-use super::{ENCOUNTER_SOUND, ExtraIndex, Operation, ScriptStep, load_extra};
+use super::{ENCOUNTER_SOUND, Operation, ScriptStep, load_extra};
 use crate::{Event, RuleError, Session, story, story_allies, story_inventory, story_variables};
 use centurions_content::mission::OpeningMission;
 use centurions_content::records::StoryRecord;
@@ -86,7 +86,7 @@ pub(super) fn execute(
         | Operation::VariableBranch
         | Operation::RandomBranch
         | Operation::AllyClassBranch => {
-            let extra = &load_extra(&mut state.globals, map, ExtraIndex::Signed(parameter), None)?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             let continuation = match operation {
                 Operation::PartyItemBranch => {
                     story_variables::party_item_condition(&state.warriors, extra)?
@@ -212,7 +212,7 @@ pub(super) fn execute(
         // Rewrites simple encounter e1 in the encounter file with choice e2
         // disabled.
         Operation::DisableEncounterChoice => {
-            let extra = &load_extra(&mut state.globals, map, ExtraIndex::Signed(parameter), None)?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             let extra = DisableChoiceExtra(extra);
             let choice = extra.choice()?;
             let offset = usize::try_from(extra.encounter()?)
@@ -232,12 +232,7 @@ pub(super) fn execute(
         | Operation::FlagBranch
         | Operation::DifficultyBranch
         | Operation::TileBranch => {
-            let extra = &load_extra(
-                &mut state.globals,
-                map,
-                ExtraIndex::Magnitude(parameter),
-                None,
-            )?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             let jump = if operation == Operation::PaymentBranch {
                 let payment = crate::story::inventory::payment::pay(
                     &crate::story::inventory::payment::PaymentState {

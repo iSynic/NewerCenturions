@@ -6,13 +6,14 @@ use centurions_core::{Command, Phase, Presentation, Session};
 use macroquad::prelude::*;
 
 /// The held direction keys and mouse button that walk the squad, with the delay
-/// before each repeated step.
+/// before each repeated step, and the field key that waits while a paid fast spell is let go.
 pub struct MovementInput {
     direction: (i8, i8),
     repeat_at: f64,
     refused: bool,
     pointer_held: bool,
     pub repeat_seconds: f64,
+    after_keypad: Option<Action>,
 }
 impl Default for MovementInput {
     /// Not moving, repeating a step every tenth of a second.
@@ -23,8 +24,91 @@ impl Default for MovementInput {
             refused: false,
             pointer_held: false,
             repeat_seconds: 0.1,
+            after_keypad: None,
         }
     }
+}
+
+/// Whether Caps Lock is on, as the keyboard's alpha-lock modifier reports it. Systems that do not
+/// report it read as off.
+#[cfg(windows)]
+pub fn caps_lock() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        /// The state of a virtual key; the low bit is its toggle.
+        fn GetKeyState(key: i32) -> i16;
+    }
+    /// The Caps Lock virtual key.
+    const CAPITAL: i32 = 0x14;
+    (unsafe { GetKeyState(CAPITAL) }) & 1 != 0
+}
+
+/// Whether Caps Lock is on, as the keyboard's alpha-lock modifier reports it. Systems that do not
+/// report it read as off.
+#[cfg(target_os = "macos")]
+pub fn caps_lock() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        /// The modifier flags of the combined session's keyboard.
+        fn CGEventSourceFlagsState(state: i32) -> u64;
+    }
+    /// The combined session state.
+    const COMBINED_SESSION: i32 = 0;
+    /// The alpha-lock flag.
+    const ALPHA_SHIFT: u64 = 0x0001_0000;
+    (unsafe { CGEventSourceFlagsState(COMBINED_SESSION) }) & ALPHA_SHIFT != 0
+}
+
+/// Whether Caps Lock is on, as the keyboard's alpha-lock modifier reports it. Systems that do not
+/// report it read as off.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn caps_lock() -> bool {
+    false
+}
+
+/// Whether `key` is a modifier, which raises no key event of its own.
+pub fn is_modifier(key: KeyCode) -> bool {
+    matches!(
+        key,
+        KeyCode::LeftShift
+            | KeyCode::RightShift
+            | KeyCode::LeftControl
+            | KeyCode::RightControl
+            | KeyCode::LeftAlt
+            | KeyCode::RightAlt
+            | KeyCode::LeftSuper
+            | KeyCode::RightSuper
+            | KeyCode::CapsLock
+    )
+}
+
+/// Whether a key that raises a key event was pressed this frame.
+fn key_read() -> bool {
+    get_keys_pressed().iter().any(|key| !is_modifier(*key))
+}
+
+/// Whether the digit or letter `key` was pressed as itself: Shift or Option give another character,
+/// and so does Caps Lock for a letter.
+pub fn plain_key(key: KeyCode) -> bool {
+    let letter = (KeyCode::A as u32..=KeyCode::Z as u32).contains(&(key as u32));
+    is_key_pressed(key)
+        && ![
+            KeyCode::LeftShift,
+            KeyCode::RightShift,
+            KeyCode::LeftAlt,
+            KeyCode::RightAlt,
+        ]
+        .into_iter()
+        .any(is_key_down)
+        && !(letter && caps_lock())
+}
+
+/// Whether the lower-case letter `letter` was typed: its key pressed as itself.
+pub fn typed_letter(letter: char) -> bool {
+    letter.is_ascii_lowercase()
+        && get_keys_pressed()
+            .into_iter()
+            .any(|key| key as u32 == u32::from(letter.to_ascii_uppercase()) && plain_key(key))
 }
 
 impl MovementInput {
@@ -163,6 +247,94 @@ pub fn action(
         ui.movement.stop_pointer();
         return None;
     }
+    if let Some(action) = ui.movement.after_keypad.take() {
+        return Some(action);
+    }
+    if main_loop(state, ui) && caps_lock() {
+        ui.movement.reset();
+        ui.movement.stop_pointer();
+        ui.feedback
+            .queue
+            .push_back(centurions_core::feedback::GameFeedback::Warning {
+                index: CAPS_LOCK_WARNING,
+            });
+        return None;
+    }
+    let keypad = field(state, ui) && key_read() && state.globals.fast_spell != 0;
+    let action = action_steps(state, content, ui, controls, pointer);
+    if keypad {
+        ui.movement.after_keypad = action;
+        return Some(Action::Command(Command::CheckKeypad));
+    }
+    action
+}
+
+/// Cargo Pod `STR#` 3 "Warnings", entry 21: the request to release Caps Lock.
+const CAPS_LOCK_WARNING: i16 = 21;
+
+/// Whether input waits on the field with nothing else open: the main screen's own loop.
+///
+/// Original: mainscreen
+fn field(state: &Session, ui: &UiState) -> bool {
+    state.phase == Phase::Exploration
+        && !crate::inventory::in_items_window(state, ui)
+        && !crate::inventory::in_trade(state, ui)
+        && open_loop(state, ui)
+}
+
+/// Whether nothing modal is open over the field or the battle: no list, target choice, booty,
+/// promotion, scenario presentation or psi or medical choice.
+fn open_loop(state: &Session, ui: &UiState) -> bool {
+    ui.inspection.is_none()
+        && !crate::targeting::active(state, ui)
+        && !crate::collection::active(state, ui)
+        && !ui.combat_view.move_target
+        && state.promotion.is_none()
+        && state.encounter_actions.is_none()
+        && state.outdoor_psi.is_none()
+        && state.medical_continuation.is_none()
+        && state
+            .exploration
+            .as_ref()
+            .is_some_and(|position| position.presentation.is_none())
+}
+
+/// Whether input waits in one of the loops that ask on every pass for Caps Lock to be released:
+/// the field, a warrior's turn in battle, the Items window and the shop or trade window.
+///
+/// Original: mainscreen, combat, items, seeshop
+fn main_loop(state: &Session, ui: &UiState) -> bool {
+    if crate::inventory::in_items_window(state, ui)
+        || crate::inventory::in_trade(state, ui)
+        || state
+            .exploration
+            .as_ref()
+            .is_some_and(|p| p.presentation == Some(Presentation::Shop))
+    {
+        return true;
+    }
+    open_loop(state, ui)
+        && match state.phase {
+            Phase::Exploration => true,
+            Phase::Combat => {
+                crate::acting::active_warrior(state).is_some()
+                    && !state
+                        .combat
+                        .as_ref()
+                        .is_some_and(|c| c.capture_actor.is_some())
+            }
+            Phase::SquadSelection => false,
+        }
+}
+
+/// The action of this frame's input once the loops' own checks have passed.
+fn action_steps(
+    state: &Session,
+    content: &centurions_content::Content,
+    ui: &mut UiState,
+    controls: &[Control],
+    pointer: Option<Vec2>,
+) -> Option<Action> {
     if crate::collection::active(state, ui) && state.promotion.is_none() {
         if let Some(action) = crate::collection::input(state, ui, pointer) {
             return Some(action);
@@ -203,6 +375,12 @@ pub fn action(
         .is_some_and(|p| p.presentation == Some(Presentation::Shop))
         || crate::inventory::in_trade(state, ui)
     {
+        if let Some(action) = ui
+            .inventory
+            .held_shop_scroll(is_mouse_button_down(MouseButton::Left))
+        {
+            return Some(Action::Inventory(action));
+        }
         if ui
             .inventory
             .held_warning_due(get_time(), is_mouse_button_down(MouseButton::Left))
@@ -239,6 +417,9 @@ pub fn action(
         {
             return Some(Action::Inventory(action));
         }
+        if let Some(action) = ui.inventory.shop_key() {
+            return Some(Action::Inventory(action));
+        }
         let delta = mouse_wheel().1;
         if delta != 0. {
             let side = usize::from(pointer.is_some_and(|point| point.x > 457.));
@@ -264,6 +445,12 @@ fn items_window_input(
     pointer: Option<Vec2>,
 ) -> Option<Action> {
     use crate::inventory::{InventoryAction, RowGesture};
+    if let Some(action) = ui
+        .inventory
+        .held_scroll(is_mouse_button_down(MouseButton::Left))
+    {
+        return Some(Action::Inventory(action));
+    }
     let option = is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt);
     if is_mouse_button_pressed(MouseButton::Left)
         && let Some(point) = pointer
@@ -425,7 +612,8 @@ pub fn available(state: &Session, selected: usize, action: &Action) -> bool {
             | Command::RequestCombatEscape
             | Command::EscapeCombat
             | Command::ToggleCombatAuto { .. }
-            | Command::SelectCombatWeapon { .. },
+            | Command::SelectCombatWeapon { .. }
+            | Command::CloseCombatWeapons,
         )
         | Action::Open(Inspection::Weapons)
         | Action::Application(crate::application::ApplicationAction::CombatInformation(_)) => {
@@ -518,9 +706,6 @@ fn action_inner(
     controls: &[Control],
     pointer: Option<Vec2>,
 ) -> Option<Action> {
-    if let Flow::Done(action) = shop_escape(state) {
-        return action;
-    }
     if let Flow::Done(action) = promotion_input(state, controls, pointer) {
         return action;
     }
@@ -571,27 +756,17 @@ fn action_inner(
         return None;
     }
     let selected = active.map(|b| b as usize).unwrap_or(ui.selected);
-    if let Flow::Done(action) = shortcut_keys(state, selected) {
+    if let Flow::Done(action) = shortcut_keys(state, selected, controls) {
         return action;
     }
     movement_input(state, ui, pointer)
 }
 
-/// Escape leaves a shop.
-fn shop_escape(state: &Session) -> Flow {
-    if state
-        .exploration
-        .as_ref()
-        .is_some_and(|p| p.presentation == Some(Presentation::Shop))
-        && is_key_pressed(KeyCode::Escape)
-    {
-        return Flow::Done(Some(Action::Command(Command::CloseShop)));
-    }
-    Flow::Next
-}
-
-/// Promotion takes clicks; Return answers yes to the promotion question, or accepts the message
-/// that follows, and Escape answers no to the question.
+/// Promotion takes clicks. Its question answers only to y and n; otherwise Return or Enter presses
+/// the scan selection's default item, which is Done, or accepts the message that follows. Escape
+/// does nothing.
+///
+/// Original: scanselect, question
 fn promotion_input(state: &Session, controls: &[Control], pointer: Option<Vec2>) -> Flow {
     let Some(progress) = &state.promotion else {
         return Flow::Next;
@@ -602,18 +777,17 @@ fn promotion_input(state: &Session, controls: &[Control], pointer: Option<Vec2>)
     {
         return Flow::Done(c.enabled.then(|| c.action.clone()));
     }
-    if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
-        return Flow::Done(Some(Action::Command(if progress.question {
-            Command::PromotionAnswer { yes: true }
-        } else {
-            Command::PromotionControl {
-                item: if progress.warning { 0 } else { 32 },
-            }
-        })));
+    if progress.question {
+        return Flow::Done(
+            [('y', true), ('n', false)]
+                .into_iter()
+                .find(|(letter, _)| typed_letter(*letter))
+                .map(|(_, yes)| Action::Command(Command::PromotionAnswer { yes })),
+        );
     }
-    if is_key_pressed(KeyCode::Escape) && progress.question {
-        return Flow::Done(Some(Action::Command(Command::PromotionAnswer {
-            yes: false,
+    if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+        return Flow::Done(Some(Action::Command(Command::PromotionControl {
+            item: if progress.warning { 0 } else { 32 },
         })));
     }
     Flow::Done(None)
@@ -654,7 +828,7 @@ fn move_target_input(state: &Session, ui: &UiState, pointer: Option<Vec2>) -> Fl
     }
     if is_key_pressed(KeyCode::Escape) {
         return Flow::Done(Some(Action::CombatView(
-            crate::combat_controls::ViewAction::Center,
+            crate::combat_controls::ViewAction::Return,
         )));
     }
     if is_mouse_button_pressed(MouseButton::Left)
@@ -754,11 +928,18 @@ fn inspection_input(state: &Session, ui: &mut UiState, controls: &[Control]) -> 
         );
     }
     if ui.inspection == Some(Inspection::Weapons) {
-        if is_mouse_button_pressed(MouseButton::Left) {
-            return Flow::Done(Some(Action::Close));
+        if is_mouse_button_pressed(MouseButton::Left) || is_key_pressed(KeyCode::Escape) {
+            // Closing the menu with no choice still keeps what building it loaded.
+            let close = centurions_core::combat::controls::actor(state).is_ok();
+            return Flow::Done(Some(if close {
+                Action::Command(Command::CloseCombatWeapons)
+            } else {
+                Action::Close
+            }));
         }
+        // The menu's rows: its weapons and the two headings.
         let count =
-            centurions_core::combat::controls::weapons(state).map_or(0, |slots| slots.len());
+            centurions_core::combat::controls::weapons(state).map_or(0, |slots| slots.len() + 2);
         let direction = if is_key_pressed(KeyCode::Down) {
             1
         } else if is_key_pressed(KeyCode::Up) {
@@ -766,7 +947,8 @@ fn inspection_input(state: &Session, ui: &mut UiState, controls: &[Control]) -> 
         } else {
             -mouse_wheel().1.signum() as i32
         };
-        ui.page = (ui.page as i32 + direction).clamp(0, count.saturating_sub(12) as i32) as usize;
+        let last = count.saturating_sub(crate::combat_controls::WEAPON_ROWS);
+        ui.page = (ui.page as i32 + direction).clamp(0, last as i32) as usize;
     }
     if ui.inspection == Some(Inspection::FireTargets)
         && state
@@ -936,34 +1118,13 @@ fn fast_spell_key(state: &Session, ui: &UiState) -> Option<Action> {
     })
 }
 
-/// Field-control letters outdoors, refill, combat shortcuts and the Psi key.
-fn shortcut_keys(state: &Session, selected: usize) -> Flow {
-    if state.phase == Phase::Exploration {
-        for (key, id) in [
-            (KeyCode::C, control::CAMP),
-            (KeyCode::I, control::ITEMS),
-            (KeyCode::S, control::SCAN),
-            (KeyCode::T, control::TRADE),
-            (KeyCode::E, control::ENCOUNTER),
-            (KeyCode::A, control::SEARCH),
-            (KeyCode::R, control::REST),
-            (KeyCode::H, control::HEAL),
-            (KeyCode::X, control::CRATE),
-            (KeyCode::G, control::SHOP),
-            (KeyCode::L, control::TEMPLE),
-        ] {
-            if is_key_pressed(key) {
-                return Flow::Done(
-                    field_buttons(state)
-                        .into_iter()
-                        .find(|(control, _)| *control == id)
-                        .map(|(_, action)| action),
-                );
-            }
-        }
-    }
-    if state.phase != Phase::Combat && is_key_pressed(KeyCode::R) {
-        return Flow::Done(Some(refill_action(state, selected)));
+/// On the field, the lower-case letters press their field controls and Return presses the selected
+/// warrior's portrait; in battle, the combat shortcuts.
+fn shortcut_keys(state: &Session, selected: usize, controls: &[Control]) -> Flow {
+    if state.phase == Phase::Exploration
+        && let Some(action) = field_key(state, selected, controls)
+    {
+        return Flow::Done(action);
     }
     if state.phase == Phase::Combat {
         for key in [
@@ -990,10 +1151,67 @@ fn shortcut_keys(state: &Session, selected: usize) -> Flow {
                 return Flow::Done(crate::combat_controls::shortcut(key, state, selected));
             }
         }
-    } else if is_key_pressed(KeyCode::P) {
-        return Flow::Done(Some(Action::Open(Inspection::Psi)));
     }
     Flow::Next
+}
+
+/// A field key: a, s, h, c, e, r and i press Search, Scan, Heal, Camp, Encounter, Rest and Items;
+/// t presses Trade while the squad has more than one warrior; g presses Shop while a shop is open
+/// to the party and l the clinic while one is offered; x always opens the crate, whichever
+/// control shows in its place. Return presses the selected warrior's portrait. A shifted letter,
+/// or one typed with Caps Lock on, is another character and presses nothing. `None` when no such
+/// key was pressed.
+///
+/// Original: checkkeypad
+fn field_key(state: &Session, selected: usize, controls: &[Control]) -> Option<Option<Action>> {
+    use centurions_core::field_controls::Action as Field;
+    if is_key_pressed(KeyCode::Enter) {
+        let point = layout::roster_cell(selected).center();
+        return Some(
+            topmost(controls, point)
+                .filter(|control| control.enabled)
+                .map(|control| control.action.clone()),
+        );
+    }
+    let button = |id| {
+        field_buttons(state)
+            .into_iter()
+            .find(|(control, _)| *control == id)
+            .map(|(_, action)| action)
+    };
+    [
+        (KeyCode::A, button(control::SEARCH)),
+        (KeyCode::S, button(control::SCAN)),
+        (KeyCode::H, button(control::HEAL)),
+        (
+            KeyCode::G,
+            state
+                .shop_access
+                .is_some()
+                .then_some(Action::Command(Command::OpenShop)),
+        ),
+        (KeyCode::X, Some(Action::Open(Inspection::Crate))),
+        (KeyCode::C, button(control::CAMP)),
+        (KeyCode::E, button(control::ENCOUNTER)),
+        (KeyCode::R, button(control::REST)),
+        (KeyCode::T, button(control::TRADE)),
+        (KeyCode::I, button(control::ITEMS)),
+        (
+            KeyCode::L,
+            state
+                .field_controls
+                .as_ref()
+                .and_then(|c| c.clinic)
+                .map(|_| {
+                    Action::Command(Command::FieldControl {
+                        action: Field::Clinic,
+                    })
+                }),
+        ),
+    ]
+    .into_iter()
+    .find(|(key, _)| plain_key(*key))
+    .map(|(_, action)| action)
 }
 
 /// Keyboard and held-pointer movement, then a map click.

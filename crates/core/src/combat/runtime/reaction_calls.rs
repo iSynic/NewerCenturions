@@ -32,6 +32,7 @@ pub(super) struct ReactionContext<'a> {
     pub buffs: &'a [u8],
     pub buffers: &'a mut crate::ammunition::LoadedItems,
     pub display_writers: bool,
+    pub bare_hand_bonus: i16,
     pub scan: Option<NeighborScan<'a>>,
 }
 
@@ -89,6 +90,7 @@ pub(super) fn attack(
         context.buffs,
         context.buffers,
         None,
+        context.bare_hand_bonus,
     )
 }
 

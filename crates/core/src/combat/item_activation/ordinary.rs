@@ -237,6 +237,8 @@ fn execute_at(
     let body = (SpellInfoRecord(&state.combat.as_ref().unwrap().spell_info).target_type() < 2)
         .then_some(body);
     state.target_picks_mut().enter(0, 1);
+    let info = item_spell_info(state, pending.power);
+    let start = events.len();
     events.extend(player_psi::cast_item(
         state,
         (map, &content.items),
@@ -246,6 +248,7 @@ fn execute_at(
         body,
         true,
     )?);
+    crate::event::SpellInfo::attach(&mut events, start, info);
     state.target_picks_mut().leave();
     state.clear_targets();
     state.psi_selection = None;
@@ -272,6 +275,7 @@ pub(crate) fn fire_targets(
         return refusal(crate::feedback::CombatRefusal::NeedTarget);
     }
     let map = state.land(content).ok_or("prepared item map missing")?;
+    let info = item_spell_info(state, pending.power);
     let mut events = vec![];
     let total = pending.targets.len();
     for (index, body) in pending.targets.iter().copied().enumerate() {
@@ -291,6 +295,7 @@ pub(crate) fn fire_targets(
             break;
         }
     }
+    crate::event::SpellInfo::attach(&mut events, 0, info);
     state.target_picks_mut().leave();
     state.clear_targets();
     state.psi_selection = None;
@@ -377,15 +382,34 @@ fn global(
             }
         }
     }
+    let info = item_spell_info(state, power);
     state.clear_targets();
     state.set_in_spell(0);
     crate::event::Flight::attach(&mut events, &[(0, flight)]);
+    crate::event::SpellInfo::attach(&mut events, 0, info);
     events.extend(runtime::finish_player_action(
         state,
         content,
         pending.actor as i16,
     )?);
     Ok(events)
+}
+
+/// The spell information and missile flag shown when a player activates an item in combat.
+///
+/// Original: combatchoice, showspellinfo, finddxdy
+fn item_spell_info(state: &Session, power: i16) -> crate::event::SpellInfo {
+    let combat = state.combat.as_ref().unwrap();
+    crate::event::SpellInfo::new(
+        &combat.spell_info,
+        combat.cast_identity,
+        power,
+        Some(power),
+        (
+            state.globals.loaded_items.weapon.as_deref(),
+            state.globals.loaded_items.item.as_deref(),
+        ),
+    )
 }
 
 /// Refuses a targeting choice with the combat message for it.

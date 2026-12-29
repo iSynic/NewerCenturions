@@ -113,8 +113,8 @@ fn dead_slot(arena: &SummonArena<'_>) -> Result<Option<usize>, RuleError> {
             ));
         }
     }
-    for index in count..100 {
-        let slot = arena.slots[index]
+    for (index, slot) in arena.slots.iter().enumerate().take(100).skip(count) {
+        let slot = slot
             .as_ref()
             .ok_or_else(|| unavailable("summon reads an unrecorded inactive NPC slot"))?;
         if slot.record.stamina()? < 1 {

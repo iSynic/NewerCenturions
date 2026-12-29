@@ -169,14 +169,14 @@ impl MapState {
 
 impl Exploration {
     /// The party on a land as a new mission finds it: at the land's starting square on day 1 at
-    /// noon, with fatigue 4.
+    /// midnight, with fatigue 4.
     pub(crate) fn authored(index: i32, map: &centurions_content::mission::OpeningMission) -> Self {
         Self {
             map: index,
             x: map.start.0,
             y: map.start.1,
             day: 1,
-            hour: 12,
+            hour: 0,
             minute: 0,
             facing: 0,
             last_move: [0; 2],

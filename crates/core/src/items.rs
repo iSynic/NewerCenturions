@@ -26,7 +26,9 @@ pub(crate) use item_information::{
     show_loot as show_loot_item_information,
 };
 pub(crate) use pack_controls::{
-    close as close_items, drop as drop_to_crate, join as join_items, press_use, split as split_item,
+    choose_listed as choose_listed_item, choose_weapon, close as close_items,
+    drop as drop_to_crate, join as join_items, press_use, press_weapon, split as split_item,
+    switch_owner as switch_strip_owner,
 };
 
 /// The damage per hit the Items window's warrior panel shows for an owner's firearm or melee

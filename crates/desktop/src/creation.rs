@@ -17,6 +17,7 @@ use centurions_core::{
     roster::Roster,
 };
 use macroquad::prelude::*;
+use std::cell::Cell;
 
 /// Done button of the race (DITL 190) and M.O.S. (DITL 131) dialogs: item 56.
 pub const RACE_DONE: usize = 56;
@@ -45,6 +46,40 @@ const REPLACE_QUESTION: usize = 4;
 const KEEP_QUESTION: usize = 2;
 /// The starting levels of the level dialog (DITL 161), on items 3 to 9.
 const LEVELS: [i16; 7] = [1, 3, 5, 10, 15, 20, 30];
+/// The pause after a gender is picked, in ticks, while its button stays down.
+const GENDER_PAUSE: u32 = 20;
+/// The picture the pressed buttons are copied from.
+const BUTTON_LOOKS: i16 = 192;
+/// The pressed look of a Done button in the button looks picture.
+const PRESSED_DONE: Rect = Rect {
+    x: 150.,
+    y: 25.,
+    w: 50.,
+    h: 25.,
+};
+
+/// The Done button pressed on a step that has just closed, with whether its dialog has been shown
+/// with it once.
+struct Pressed {
+    stage: Stage,
+    item: usize,
+    page: Page,
+    shown: Cell<bool>,
+}
+
+/// The page a portrait or icon step shows, and whether the page button has turned a page since
+/// the step opened.
+#[derive(Clone, Copy)]
+struct Page {
+    page: i16,
+    turned: bool,
+}
+
+/// A button held down through a pause, with when it was first drawn so.
+struct Held {
+    item: usize,
+    since: Cell<Option<f64>>,
+}
 
 /// The steps of making a new warrior, each with its own dialog and taken in this order: name,
 /// level, M.O.S., race, gender (only for a race that offers a choice), portrait, icon and
@@ -87,6 +122,8 @@ pub struct Creation {
     pub request: Request,
     /// Where the open race or M.O.S. list has its top left: the point the player clicked.
     popup: Option<Vec2>,
+    /// The first visible row when the race or M.O.S. pop-up list scrolls.
+    popup_scroll: Cell<usize>,
     /// Where the player last clicked in the dialog.
     pub click: Vec2,
     /// The gender whose box the last choice cleared, which shows the empty box.
@@ -100,6 +137,12 @@ pub struct Creation {
     pub ask: Option<Ask>,
     /// The width of the typed name in the name dialog's text, in pixels.
     pub name_width: f32,
+    /// The Done button the last closed step pressed.
+    pressed: Option<Pressed>,
+    /// The edges the steps' buttons were left with: raised, or sunken when false.
+    edges: Vec<(Stage, usize, bool)>,
+    /// The gender button held down after a pick.
+    held: Option<Held>,
 }
 impl Creation {
     /// Starts a new warrior at the name step, on a fresh draft that shares the
@@ -123,6 +166,7 @@ impl Creation {
                 icon: 9257,
             },
             popup: None,
+            popup_scroll: Cell::new(0),
             click: Vec2::ZERO,
             cleared_gender: 0,
             page: 0,
@@ -131,6 +175,9 @@ impl Creation {
             fields_attempted: false,
             ask: None,
             name_width: 0.,
+            pressed: None,
+            edges: Vec::new(),
+            held: None,
         }
     }
     /// Shows the race or M.O.S. profile of squad member `member` as the same dialog
@@ -157,9 +204,9 @@ impl Creation {
         view.request.icon = warrior.record().icon()?;
         Ok(view)
     }
-    /// The dialog resource for the current step.
-    pub fn dialog(&self) -> i16 {
-        match self.stage {
+    /// The dialog resource of a step.
+    fn dialog(stage: Stage) -> i16 {
+        match stage {
             Stage::Race => 190,
             Stage::Mos => 131,
             Stage::Gender => 133,
@@ -170,8 +217,8 @@ impl Creation {
         }
     }
     /// The race (STR# 129) or M.O.S. (STR# 131) names that are listed, with their numbers.
-    pub fn choices(&self, assets: &Assets) -> Vec<(i16, String)> {
-        let resource = if self.stage == Stage::Race { 129 } else { 131 };
+    fn choices(stage: Stage, assets: &Assets) -> Vec<(i16, String)> {
+        let resource = if stage == Stage::Race { 129 } else { 131 };
         assets
             .character_strings
             .get(&resource)
@@ -216,11 +263,13 @@ impl Creation {
         }
     }
     /// Takes a choice at the current step (race, M.O.S., gender or level). Choosing a race or an
-    /// M.O.S. from the list is silent; the gender and level buttons click.
+    /// M.O.S. from the list is silent. A gender button clicks, goes down while the dialog pauses
+    /// for 20 ticks and comes up again. A level button clicks and stays down, raising the one
+    /// chosen before it.
     ///
     /// Original: Race, Caste, Gender, Startlevel
     pub fn choice(&mut self, value: i16, content: &Content) -> Result<Vec<Event>, RuleError> {
-        let mut sound = None;
+        let mut events = Vec::new();
         match self.stage {
             Stage::Race => {
                 if !(1..=30).contains(&value) {
@@ -248,19 +297,64 @@ impl Creation {
                 // The first choice clears the male box, as if male had been ticked before.
                 self.cleared_gender = self.request.gender.max(1);
                 self.request.gender = value;
-                sound = Some(141);
+                let item = value as usize + 1;
+                self.set_edge(Stage::Gender, item, true);
+                self.held = Some(Held {
+                    item,
+                    since: Cell::new(None),
+                });
+                events.push(Event::Sound { resource_id: 141 });
+                events.push(Event::Delay {
+                    ticks: GENDER_PAUSE,
+                });
             }
             Stage::Level if LEVELS.contains(&value) => {
+                let item = |level: i16| LEVELS.iter().position(|v| *v == level).map(|i| i + 3);
+                if let Some(previous) = item(self.request.level)
+                    && Some(previous) != item(value)
+                {
+                    self.set_edge(Stage::Level, previous, true);
+                }
+                if let Some(chosen) = item(value) {
+                    self.set_edge(Stage::Level, chosen, false);
+                }
                 self.request.level = value;
-                sound = Some(130);
+                events.push(Event::Sound { resource_id: 130 });
             }
             _ => return Err("Creation choice is unavailable.".into()),
         }
         self.popup = None;
-        Ok(sound
-            .map(|resource_id| Event::Sound { resource_id })
-            .into_iter()
-            .collect())
+        self.popup_scroll.set(0);
+        Ok(events)
+    }
+    /// Leaves button `item` of a step's dialog raised or sunken.
+    fn set_edge(&mut self, stage: Stage, item: usize, raised: bool) {
+        self.edges.retain(|(s, i, _)| (*s, *i) != (stage, item));
+        self.edges.push((stage, item, raised));
+    }
+    /// Presses the current step's Done button as its dialog closes; the step's dialog is shown
+    /// once more with the button down.
+    ///
+    /// Original: Caste, Race, Gender, Startlevel, portrait, iconpicture
+    fn press_done(&mut self) {
+        let item = match self.stage {
+            Stage::Race | Stage::Mos => RACE_DONE,
+            Stage::Gender => GENDER_DONE,
+            Stage::Level => LEVEL_DONE,
+            Stage::Portrait | Stage::Icon => APPEARANCE_DONE,
+            _ => return,
+        };
+        self.popup = None;
+        self.popup_scroll.set(0);
+        self.pressed = Some(Pressed {
+            stage: self.stage,
+            item,
+            page: Page {
+                page: self.page,
+                turned: self.turned,
+            },
+            shown: Cell::new(false),
+        });
     }
     /// The tutorial pages the step raises when it opens; each shows once.
     ///
@@ -300,9 +394,10 @@ impl Creation {
             _ => None,
         }
     }
-    /// Carries out a click on a dialog item of the current step.
+    /// Carries out a click on a dialog item of the current step. Every cell of the portrait and
+    /// icon pages chooses its figure, installed or not.
     ///
-    /// Original: Name, Startlevel, Gender, Caste, Race
+    /// Original: Name, Startlevel, Gender, Caste, Race, portrait, iconpicture
     pub fn item(
         &mut self,
         item: usize,
@@ -316,6 +411,7 @@ impl Creation {
             } else {
                 Some(self.click)
             };
+            self.popup_scroll.set(0);
             return Ok(vec![]);
         }
         if self.stage == Stage::Gender && matches!(item, 2 | 3) {
@@ -343,17 +439,6 @@ impl Creation {
                 } else {
                     id
                 };
-                if !content.resources.iter().any(|r| {
-                    r.r#type == "cicn"
-                        && r.id == id
-                        && r.original.ends_with(if self.stage == Stage::Icon {
-                            "/Tacticals"
-                        } else {
-                            "/Portraits"
-                        })
-                }) {
-                    return Err("Appearance resource missing.".into());
-                }
                 if self.stage == Stage::Portrait {
                     self.request.portrait = id;
                 } else {
@@ -415,7 +500,10 @@ impl Creation {
                 });
             }
             Stage::Portrait => (Stage::Icon, Some(141)),
-            Stage::Icon => return self.roll(state, content),
+            Stage::Icon => {
+                self.press_done();
+                return self.roll(state, content);
+            }
             Stage::Review => {
                 let mut events = vec![Event::Sound { resource_id: 130 }];
                 if self.draft.warriors[0].psi_points()? != 0 {
@@ -428,6 +516,7 @@ impl Creation {
             }
             _ => return Err(RuleError::Refused { feedback: vec![] }),
         };
+        self.press_done();
         self.advance(next, sound, state, content)
     }
     /// Takes the step after the current one: the sound that closes the old step, the opening of
@@ -568,18 +657,33 @@ impl Creation {
         self.fields_attempted = false;
         Ok(events)
     }
-    /// Where the current step's dialog stands: the name entry and the starting level are moved by
-    /// their routines, and the other dialogs stay centred on the screen.
+    /// Where a step's dialog stands: the name entry and the starting level are moved by their
+    /// routines, and the other dialogs stay centred on the screen.
     ///
     /// Original: Name, Startlevel
-    fn origin(&self, assets: &Assets, placement: Placement) -> Vec2 {
-        match self.stage {
+    fn origin(stage: Stage, assets: &Assets, placement: Placement) -> Vec2 {
+        match stage {
             Stage::Name => placement.name_entry(),
             Stage::Level => placement.starting_level(),
-            _ => assets.dialog_origin(self.dialog()),
+            _ => assets.dialog_origin(Self::dialog(stage)),
         }
     }
-    /// Draws the dialog for the current step with its choices and controls.
+    /// Item `item` of a step's dialog as a rectangle on the screen.
+    fn item_rect(stage: Stage, assets: &Assets, placement: Placement, item: usize) -> Rect {
+        if Self::dialog(stage) == 170 {
+            picker::item_rect(assets, item, PICKER_ORIGIN)
+        } else {
+            assets.dialog_rect_at(
+                Self::dialog(stage),
+                item,
+                Self::origin(stage, assets, placement),
+            )
+        }
+    }
+    /// Draws the dialog for the current step with its choices and controls. A step closed by its
+    /// Done button is first shown once more with the button pressed, and takes no clicks then.
+    ///
+    /// Original: pressbutton
     pub fn draw(
         &self,
         content: &Content,
@@ -587,11 +691,42 @@ impl Creation {
         placement: Placement,
         controls: &mut Vec<Control>,
     ) {
-        if matches!(self.stage, Stage::Scans | Stage::Keep) {
+        if let Some(pressed) = &self.pressed
+            && !pressed.shown.replace(true)
+        {
+            self.draw_step(
+                pressed.stage,
+                pressed.page,
+                content,
+                assets,
+                placement,
+                &mut Vec::new(),
+            );
+            let rect = Self::item_rect(pressed.stage, assets, placement, pressed.item);
+            assets.transparent_part(BUTTON_LOOKS, PRESSED_DONE, rect);
             return;
         }
-        let id = self.dialog();
-        let origin = self.origin(assets, placement);
+        let page = Page {
+            page: self.page,
+            turned: self.turned,
+        };
+        self.draw_step(self.stage, page, content, assets, placement, controls);
+    }
+    /// Draws a step's dialog with its choices and controls.
+    fn draw_step(
+        &self,
+        stage: Stage,
+        page: Page,
+        content: &Content,
+        assets: &Assets,
+        placement: Placement,
+        controls: &mut Vec<Control>,
+    ) {
+        if matches!(stage, Stage::Scans | Stage::Keep) {
+            return;
+        }
+        let id = Self::dialog(stage);
+        let origin = Self::origin(stage, assets, placement);
         if id != 170 {
             assets.draw_dialog_at(id, origin);
         } else {
@@ -604,29 +739,35 @@ impl Creation {
             }
         }
         let mut enabled = vec![];
-        match self.stage {
+        let item_rect = |item| Self::item_rect(stage, assets, placement, item);
+        for (_, item, raised) in self.edges.iter().filter(|(s, _, _)| *s == stage) {
+            crate::presentation::bevel::draw_edge(assets, item_rect(*item), *raised);
+        }
+        match stage {
             Stage::Race | Stage::Mos => {
                 enabled.extend([56, 58, 74]);
-                self.draw_record_fields(content, assets, id);
+                self.draw_record_fields(stage, content, assets, id);
             }
             Stage::Gender => {
                 enabled.extend([2, 3, 6]);
                 if self.request.gender > 0 {
-                    let box_rect = |gender: i16| assets.dialog_rect(id, gender as usize + 3);
+                    let box_rect = |gender: i16| item_rect(gender as usize + 3);
                     let cleared = self.cleared_gender.max(1);
                     if cleared != self.request.gender {
                         assets.panel(crate::layout::EMPTY_BOX, box_rect(cleared));
                     }
                     assets.panel(crate::layout::TICKED_BOX, box_rect(self.request.gender));
                 }
-            }
-            Stage::Level => {
-                enabled.extend([3, 4, 5, 6, 7, 8, 9, 29]);
-                if let Some(index) = LEVELS.iter().position(|v| *v == self.request.level) {
-                    let rect = assets.dialog_rect_at(id, index + 3, origin);
-                    crate::presentation::bevel::draw_edge(assets, rect, false);
+                if let Some(held) = &self.held {
+                    let now = get_time();
+                    let since = held.since.get().unwrap_or(now);
+                    held.since.set(Some(since));
+                    if now - since < f64::from(GENDER_PAUSE) / crate::TICKS_PER_SECOND {
+                        crate::presentation::bevel::draw_edge(assets, item_rect(held.item), false);
+                    }
                 }
             }
+            Stage::Level => enabled.extend([3, 4, 5, 6, 7, 8, 9, 29]),
             Stage::Name => {
                 enabled.push(4);
                 assets.wrapped_color(
@@ -637,7 +778,9 @@ impl Creation {
                     YELLOW,
                 );
             }
-            Stage::Portrait | Stage::Icon => self.draw_picker(assets, &mut enabled),
+            Stage::Portrait | Stage::Icon => {
+                self.draw_picker(stage, page, assets, &mut enabled);
+            }
             Stage::Review => {
                 enabled.extend([65, 66]);
                 for (item, image) in [
@@ -666,78 +809,178 @@ impl Creation {
             _ => {}
         }
         for item in enabled {
-            let r = if id == 170 {
-                picker::item_rect(assets, item, PICKER_ORIGIN)
-            } else {
-                assets.dialog_rect_at(id, item, origin)
-            };
             controls.push(Control {
-                rect: r,
+                rect: item_rect(item),
                 enabled: true,
                 action: Action::Application(ApplicationAction::CreationItem(item)),
             });
         }
-        if let Some(click) = self.popup {
-            let choices = self.choices(assets);
-            let height = choices.len() as f32 * POPUP_ROW;
-            let at = vec2(
-                click.x.min(crate::layout::SIZE.x - POPUP_WIDTH - 1.),
-                click
-                    .y
-                    .min(crate::layout::SIZE.y - height - 1.)
-                    .max(crate::layout::MENU_BAR),
-            );
-            draw_rectangle(
-                at.x,
-                at.y,
-                POPUP_WIDTH,
-                height,
-                Color::from_rgba(238, 238, 238, 255),
-            );
-            draw_rectangle_lines(
-                at.x - 1.,
-                at.y - 1.,
-                POPUP_WIDTH + 2.,
-                height + 2.,
-                1.,
-                BLACK,
-            );
-            draw_rectangle(at.x + 1., at.y + height + 1., POPUP_WIDTH + 1., 1., BLACK);
-            draw_rectangle(at.x + POPUP_WIDTH + 1., at.y + 1., 1., height + 1., BLACK);
-            for (i, (value, name)) in choices.iter().enumerate() {
-                let r = Rect::new(at.x, at.y + i as f32 * POPUP_ROW, POPUP_WIDTH, POPUP_ROW);
-                let selectable = self.selectable(content, *value);
-                if let Some(image) = self
-                    .listed_portrait(content, *value)
-                    .and_then(|portrait| assets.portraits.get(&portrait))
+        if let Some(click) = self.popup.filter(|_| stage == self.stage) {
+            self.draw_list(click, content, assets, controls);
+        }
+    }
+
+    /// The open race or M.O.S. list at the click, an incompatible race greyed and not taken. A race
+    /// row shows its portrait at full size and is as high as the portrait and 4 more, as the Menu
+    /// Manager draws an item with a colour icon.
+    ///
+    /// Original: Race, Caste
+    fn draw_list(
+        &self,
+        click: Vec2,
+        content: &Content,
+        assets: &Assets,
+        controls: &mut Vec<Control>,
+    ) {
+        let rows: Vec<(i16, String, Option<&Texture2D>, f32)> = Self::choices(self.stage, assets)
+            .into_iter()
+            .map(|(value, name)| {
+                let image = self
+                    .listed_portrait(content, value)
+                    .and_then(|portrait| assets.portraits.get(&portrait));
+                let height = image.map_or(POPUP_ROW, |image| image.height() + 4.);
+                (value, name, image, height)
+            })
+            .collect();
+        let total_height: f32 = rows.iter().map(|row| row.3).sum();
+        let max_height = crate::layout::SIZE.y - crate::layout::MENU_BAR - 2.;
+        let scrolling = total_height > max_height;
+        let scroll_strip = 16.;
+        let wheel = mouse_wheel().1;
+        let mut start = self.popup_scroll.get().min(rows.len().saturating_sub(1));
+        if scrolling && wheel != 0. {
+            let step: i32 = if wheel > 0. { -1 } else { 1 };
+            start = (start as i32 + step).clamp(0, rows.len().saturating_sub(1) as i32) as usize;
+        }
+        let body_budget = if scrolling {
+            max_height - scroll_strip * 2.
+        } else {
+            max_height
+        };
+        // Clamp start so the tail fills the visible list cleanly.
+        let mut max_start = rows.len().saturating_sub(1);
+        let mut tail = 0.;
+        for idx in (0..rows.len()).rev() {
+            if tail + rows[idx].3 <= body_budget {
+                tail += rows[idx].3;
+                max_start = idx;
+            } else {
+                break;
+            }
+        }
+        start = start.min(max_start);
+        let mut visible_end = start;
+        let mut visible_height = 0.;
+        while visible_end < rows.len() && visible_height + rows[visible_end].3 <= body_budget {
+            visible_height += rows[visible_end].3;
+            visible_end += 1;
+        }
+        let height = if scrolling {
+            visible_height + scroll_strip * 2.
+        } else {
+            total_height
+        };
+        let at = vec2(
+            click.x.min(crate::layout::SIZE.x - POPUP_WIDTH - 1.),
+            click
+                .y
+                .min(crate::layout::SIZE.y - height - 1.)
+                .max(crate::layout::MENU_BAR),
+        );
+        // Hovering over the top or bottom scroll strip steps the list, matching Menu Manager scrolling.
+        if scrolling {
+            let (mx, my) = mouse_position();
+            let canvas = crate::layout::Canvas::new(screen_width(), screen_height());
+            if let Some(pointer) = canvas.pointer(vec2(mx, my)) {
+                let up_rect = Rect::new(at.x, at.y, POPUP_WIDTH, scroll_strip);
+                let down_rect = Rect::new(
+                    at.x,
+                    at.y + height - scroll_strip,
+                    POPUP_WIDTH,
+                    scroll_strip,
+                );
+                if up_rect.contains(pointer)
+                    && start > 0
+                    && is_mouse_button_pressed(MouseButton::Left)
                 {
-                    crate::assets::texture_in(image, Rect::new(r.x + 2., r.y + 2., 16., 16.));
-                }
-                let ink = if selectable {
-                    BLACK
-                } else {
-                    Color::from_rgba(150, 150, 150, 255)
-                };
-                assets.menu_text(name, r.x + 22., r.y + 14., 12, ink);
-                if selectable {
-                    controls.push(Control {
-                        rect: r,
-                        enabled: true,
-                        action: Action::Application(ApplicationAction::CreationChoice(*value)),
-                    });
+                    start -= 1;
+                } else if down_rect.contains(pointer)
+                    && visible_end < rows.len()
+                    && is_mouse_button_pressed(MouseButton::Left)
+                {
+                    start = (start + 1).min(max_start);
                 }
             }
+        }
+        self.popup_scroll.set(start);
+        draw_rectangle(
+            at.x,
+            at.y,
+            POPUP_WIDTH,
+            height,
+            Color::from_rgba(238, 238, 238, 255),
+        );
+        draw_rectangle_lines(
+            at.x - 1.,
+            at.y - 1.,
+            POPUP_WIDTH + 2.,
+            height + 2.,
+            1.,
+            BLACK,
+        );
+        draw_rectangle(at.x + 1., at.y + height + 1., POPUP_WIDTH + 1., 1., BLACK);
+        draw_rectangle(at.x + POPUP_WIDTH + 1., at.y + 1., 1., height + 1., BLACK);
+        let mut top = at.y;
+        if scrolling {
+            let up_ink = if start > 0 {
+                BLACK
+            } else {
+                Color::from_rgba(150, 150, 150, 255)
+            };
+            assets.menu_text("^", at.x + POPUP_WIDTH / 2. - 4., top + 12., 12, up_ink);
+            top += scroll_strip;
+        }
+        for (value, name, image, row) in &rows[start..visible_end] {
+            let r = Rect::new(at.x, top, POPUP_WIDTH, *row);
+            top += row;
+            let selectable = self.selectable(content, *value);
+            let icon = image.map_or(16., |image| image.width());
+            if let Some(image) = image {
+                crate::assets::texture_in(image, Rect::new(r.x + 2., r.y + 2., icon, icon));
+            }
+            let ink = if selectable {
+                BLACK
+            } else {
+                Color::from_rgba(150, 150, 150, 255)
+            };
+            assets.menu_text(name, r.x + icon + 6., r.y + row / 2. + 4., 12, ink);
+            if selectable {
+                controls.push(Control {
+                    rect: r,
+                    enabled: true,
+                    action: Action::Application(ApplicationAction::CreationChoice(*value)),
+                });
+            }
+        }
+        if scrolling {
+            let down_ink = if visible_end < rows.len() {
+                BLACK
+            } else {
+                Color::from_rgba(150, 150, 150, 255)
+            };
+            assets.menu_text("v", at.x + POPUP_WIDTH / 2. - 4., top + 12., 12, down_ink);
         }
     }
 
     /// The portrait or icon step: the page of choices with its labels, the title and caption, the
     /// warrior's race and M.O.S., and the preview of the figure chosen so far with the new
-    /// warrior's name. A portrait is marked once chosen. The cells that have a figure are
-    /// enabled.
+    /// warrior's name. A portrait is marked once chosen. Every cell is enabled, an empty one as
+    /// well.
     ///
     /// Original: portrait, iconpicture
-    fn draw_picker(&self, assets: &Assets, enabled: &mut Vec<usize>) {
-        let kind = if self.stage == Stage::Portrait {
+    fn draw_picker(&self, stage: Stage, page: Page, assets: &Assets, enabled: &mut Vec<usize>) {
+        let Page { page, turned } = page;
+        let kind = if stage == Stage::Portrait {
             Picker::Portrait
         } else {
             Picker::Icon
@@ -747,7 +990,7 @@ impl Creation {
             let id = if item < 9 {
                 item as i16 + 254 + (self.request.race - 1) * 6
             } else {
-                item as i16 + 248 + self.page
+                item as i16 + 248 + page
             };
             let texture = if kind == Picker::Portrait {
                 assets.portraits.get(&id)
@@ -756,11 +999,9 @@ impl Creation {
             };
             let chosen = kind == Picker::Portrait && id == self.request.portrait;
             picker::draw_cell(assets, kind, texture, rect(item), chosen);
-            if texture.is_some() {
-                enabled.push(item);
-            }
         }
-        enabled.extend([2, 57]);
+        enabled.extend(2..=32);
+        enabled.push(57);
         picker::print(assets, 71, PICKER_ORIGIN, &picker::title(assets, kind));
         picker::print(
             assets,
@@ -775,12 +1016,12 @@ impl Creation {
             portrait: self.request.portrait,
             icon: self.request.icon,
         };
-        picker::draw_texts(assets, kind, Some(&subject), self.page, PICKER_ORIGIN);
+        picker::draw_texts(assets, kind, Some(&subject), page, PICKER_ORIGIN);
         picker::draw_frames(assets, kind, PICKER_ORIGIN);
         let portrait = assets.portraits.get(&subject.portrait);
         if kind == Picker::Portrait {
             assets.panel(154, rect(33));
-            picker::draw_leftover_edge(assets, PICKER_ORIGIN, if self.turned { 33 } else { 9 });
+            picker::draw_leftover_edge(assets, PICKER_ORIGIN, if turned { 33 } else { 9 });
             if let Some(image) = portrait {
                 let at = crate::portrait::plot_box(Some(image), rect(45).point());
                 crate::assets::texture_in(image, at);
@@ -802,23 +1043,26 @@ impl Creation {
     /// their dialog items. Rows that hide zero show a bonus with its sign.
     ///
     /// Original: Race, Caste
-    fn draw_record_fields(&self, content: &Content, assets: &Assets, id: i16) {
+    fn draw_record_fields(&self, stage: Stage, content: &Content, assets: &Assets, id: i16) {
         if let Some(image) = assets.portraits.get(&self.request.portrait) {
             let rect = assets.dialog_rect(id, 74);
             crate::assets::texture_in(image, rect);
         }
-        let chosen = if self.stage == Stage::Race {
+        let chosen = if stage == Stage::Race {
             self.request.race
         } else {
             self.request.mos
         };
-        if let Some((_, name)) = self.choices(assets).iter().find(|(v, _)| *v == chosen) {
+        if let Some((_, name)) = Self::choices(stage, assets)
+            .iter()
+            .find(|(v, _)| *v == chosen)
+        {
             assets.dialog_text(name, assets.dialog_rect(id, 58));
         }
         let Some(map) = content.map(0) else {
             return;
         };
-        let race = self.stage == Stage::Race;
+        let race = stage == Stage::Race;
         let (table, index, runs, singles) = if race {
             (
                 ProfileTable::races(&map.races),

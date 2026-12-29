@@ -17,26 +17,26 @@ pub(crate) enum Progress {
     Stop,
 }
 
-/// The actor-replacement record the script's extra names.
-fn extra<'a>(
-    state: &Session,
-    content: &'a Content,
-    id: i16,
-) -> Result<ActorReplacementExtra<'a>, RuleError> {
+/// The actor-replacement record the script's extra names, read over the extra row as it stands,
+/// so a negative or too large number leaves the rest of the row as it was.
+///
+/// Original: loadextracode
+fn extra(state: &Session, content: &Content, id: i16) -> Result<Vec<u8>, RuleError> {
     let map = crate::exploration::active_map(state, content)?;
-    Ok(ActorReplacementExtra::select(
+    Ok(crate::exploration::read_extra_into(
+        &mut state.globals.extra_record.clone(),
         &map.combat
             .as_ref()
             .ok_or("actor tables missing")?
             .encounters,
-        id,
-    )?)
+        id as u16,
+    ))
 }
 
 /// Shows a dialogue page for the replacement.
 fn page(state: &mut Session, content: &Content, id: i16) -> Result<Vec<Event>, RuleError> {
     let map = crate::exploration::active_map(state, content)?;
-    let text = crate::exploration::dialogue(map, &state.warriors, id)?;
+    let text = crate::exploration::dialogue(map, state, id)?;
     state.exploration.as_mut().unwrap().presentation = Some(Presentation::Dialogue { id, text });
     Ok(vec![Event::StoryPresented])
 }
@@ -54,8 +54,11 @@ pub(crate) fn validate(state: &Session, content: &Content) -> Result<(), RuleErr
         {
             return Err("invalid actor continuation".into());
         }
-        if let Replacement::Before(id) = pending {
-            extra(state, content, *id)?;
+        if let Replacement::Before(_) = pending {
+            crate::exploration::active_map(state, content)?
+                .combat
+                .as_ref()
+                .ok_or("actor tables missing")?;
         }
     }
     Ok(())
@@ -74,9 +77,9 @@ pub(crate) fn begin(
         return Err("actor replacement requires an unsuspended combat script".into());
     }
     state.actor_replacement = Some(Replacement::Before(id));
-    let record = extra(state, content, id)?;
-    state.globals.extra_record = record.0.to_vec();
-    let introduction = record.introduction()?;
+    let row = extra(state, content, id)?;
+    state.globals.extra_record = row.clone();
+    let introduction = ActorReplacementExtra(&row).introduction()?;
     if introduction != 0 {
         return Ok((page(state, content, introduction)?, Progress::Waiting));
     }
@@ -97,7 +100,8 @@ pub(crate) fn resume(
     let Replacement::Before(id) = pending else {
         return Ok((vec![], Progress::Continue));
     };
-    let extra = extra(state, content, id)?;
+    let row = extra(state, content, id)?;
+    let extra = ActorReplacementExtra(&row);
     let replacement = extra.replacement()?;
     let arena = state.combat.as_mut().ok_or("actor combat missing")?;
     let selected = arena.monster_up;

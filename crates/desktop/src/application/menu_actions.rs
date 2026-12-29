@@ -7,8 +7,10 @@ use macroquad::prelude::*;
 
 impl Application {
     /// Carries out a chosen menu item, refusing items that are not available now. While the squad's
-    /// equipment is held, Squad Order only flashes the refusal and starts no ordering. A choice of
-    /// an encounter menu that is no longer offered sounds the error.
+    /// equipment is held, Squad Order only flashes the refusal and starts no ordering. A scenario
+    /// chosen while a game is in play is refused with a warning, and the Mission menu's
+    /// seventeenth and eighteenth items do nothing whatever they name. A choice of an encounter
+    /// menu that is no longer offered sounds the error.
     ///
     /// Original: HandleMenuChoice, encounter
     pub(super) fn handle_menu_actions(
@@ -115,9 +117,6 @@ impl Application {
                     (menu::CHARACTER, character::SQUAD_ORDER) => {
                         self.selection.order = Some(Vec::new());
                         events.push(Event::Feedback(
-                            centurions_core::feedback::GameFeedback::Warning { index: 33 },
-                        ));
-                        events.push(Event::Feedback(
                             centurions_core::feedback::GameFeedback::Tutorial {
                                 first: 105,
                                 last: 105,
@@ -160,6 +159,7 @@ impl Application {
                     (menu::CHARACTER, character::WARRIOR_EDIT) => {
                         if self.editing {
                             self.editing = false;
+                            self.warrior_edit_retitled = true;
                             events.push(Event::Feedback(
                                 centurions_core::feedback::GameFeedback::Flash {
                                     address: 0x403686,
@@ -201,6 +201,16 @@ impl Application {
                     | (menu::MAPS_NOTES, maps_notes::BRIEFING) => {
                         self.open_intro(self.screen, None)
                     }
+                    // Installing and removing scenarios is left out.
+                    (menu::MISSION, mission::INSTALL | mission::UNINSTALL) => {}
+                    (menu::MISSION, mission::FIRST_SCENARIO..=mission::LAST_SCENARIO)
+                        if self.screen != Screen::Title =>
+                    {
+                        // The scenario cannot change while a game is in play.
+                        events.push(Event::Feedback(
+                            centurions_core::feedback::GameFeedback::Warning { index: 63 },
+                        ));
+                    }
                     (menu::MISSION, mission::FIRST_SCENARIO..=mission::LAST_SCENARIO) => {
                         let name = self
                             .scenario_names
@@ -215,7 +225,11 @@ impl Application {
                         self.preferences_dialog =
                             Some(crate::preferences::Dialog::new(&self.preferences))
                     }
-                    (menu::PREFERENCES, preferences::REFRESH_SCREEN) => {}
+                    (menu::PREFERENCES, preferences::REFRESH_SCREEN) => {
+                        if self.screen == Screen::Game {
+                            self.update_main();
+                        }
+                    }
                     (menu::PREFERENCES, preferences::START_POPUP_HELP) => {
                         self.help.resume()?;
                         self.questions.help_reset = true;

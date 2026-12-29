@@ -450,6 +450,7 @@ fn resume_reaction(
             buffs: &state.party_condition,
             buffers: &mut state.globals.loaded_items,
             display_writers: true,
+            bare_hand_bonus: state.globals.character_bare_hand_bonus,
             scan: Some(NeighborScan {
                 char_select_new: state.char_select_new,
                 party_track: &mut state.globals.party_track,
@@ -503,6 +504,7 @@ fn reaction_attack(
         &state.party_condition,
         &mut state.globals.loaded_items,
         Some(state.globals.death_processing),
+        state.globals.character_bare_hand_bonus,
     )?;
     frame
         .reaction
@@ -615,9 +617,14 @@ fn finish(
 ) -> Result<Vec<Event>, RuleError> {
     state.store_monster_turn_flags();
     let scope = GetupScope::capture(state);
-    if state.combat.is_some() {
-        let actor = turn_state::selected(state)? as i16 + 10;
-        events.extend(super::finish_player_action(state, content, actor)?);
+    if let Some(combat) = state.combat.as_ref() {
+        if combat.direct_death.is_some() {
+            let actor = turn_state::selected(state)? as i16 + 10;
+            events.extend(super::finish_player_action(state, content, actor)?);
+        } else {
+            super::death::store_last_defeated(state)?;
+            events.extend(super::end_turn(state, content)?);
+        }
     } else {
         events.extend(super::out_of_combat_getup::finish(state, content)?);
     }

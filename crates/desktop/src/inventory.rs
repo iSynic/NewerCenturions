@@ -15,10 +15,16 @@ type ItemDetail = (
     Result<centurions_core::item_display::output::PanelPlan, String>,
 );
 
+/// The slots of one family of the shop's stock, over which its list scrolls.
+const STOCK_ROWS: usize = 200;
 /// The longest gap between two clicks that make a double-click, in seconds.
 const DOUBLE_CLICK_SECONDS: f64 = 0.35;
 /// The pause between repeats of the worn-item warning while the button stays down, in seconds.
 const WARNING_REPEAT_SECONDS: f64 = 20. / 60.;
+/// The sound of an owner's portrait button pressed.
+const PORTRAIT_SOUND: i16 = 141;
+/// QuickDraw's blueColor (ForeColor 409) on a colour screen.
+const BLUE_COLOR: Color = Color::new(0., 0., 1., 1.);
 
 /// Whether the Items window is open: one warrior's own pack, not the trade or shop window and
 /// not a crate or a battle's booty.
@@ -64,8 +70,17 @@ pub enum InventoryAction {
         side: usize,
         delta: i32,
     },
+    /// The Items window's scroll arrow, still held down, moves the rows on.
+    ScrollHeld(i32),
+    /// A press on a list's scroll thumb, `grip` pixels below the thumb's top, which the release
+    /// drags to a new place.
+    Thumb {
+        side: usize,
+        grip: u8,
+    },
+    /// An owner's portrait button (CNTL 137 on the left, 153 on the right) opens the warrior view.
+    Portrait(usize),
     Transfer,
-    Activate,
     /// A command-click on an item row wears the item or takes it off.
     Wear {
         side: usize,
@@ -111,6 +126,17 @@ pub enum InventoryAction {
     CloseAmmunition,
     /// The combat Load control opens loadammoproc's popup for the warrior.
     CombatLoad(usize),
+    /// A weapon's row in changeweapon's menu, by its slot.
+    WeaponItem(usize),
+    /// Closing changeweapon's menu without a choice.
+    CloseWeapons,
+    /// DLOG 143's user item 19 (the conditions, false) or 25 (the items, true) opens
+    /// showcondition's list for the owner.
+    ConditionList(bool),
+    /// A row of showcondition's list, numbered from 1.
+    ConditionRow(usize),
+    /// Closing showcondition's list without a choice.
+    CloseConditionList,
     /// moveicon's option-drag on a shop window row.
     DragInformation {
         side: usize,
@@ -129,6 +155,9 @@ pub struct Inventory {
     /// when the owner changes.
     display_row: i16,
     drag: Option<(usize, usize)>,
+    /// The list whose scroll thumb is held, how far below its top it was gripped and the bar's
+    /// maximum.
+    thumb: Option<(usize, u8, i32)>,
     /// The warning a press on a worn item has just earned, until the screen shows it.
     warning: Option<i16>,
     /// When a held press on a worn item next earns its warning (the large view warns only for a
@@ -144,10 +173,24 @@ pub struct Inventory {
     /// opened it over the loot grid.
     information_item: Option<(i16, bool)>,
     information_fields: RefCell<Option<information::ItemInformation>>,
+    /// Whether an option-drag opened the item information, which puts the window up again as it
+    /// closes.
+    dragged_information: bool,
     /// An open showcondition list: MOSs, widened and the ITEM work it read.
     use_list: Option<(bool, bool, Vec<u8>)>,
     /// An open ammunition popup.
     ammunition: Option<ammunition::Popup>,
+    /// An open weapon menu.
+    weapons: Option<weapons::Menu>,
+    /// The owner and point of a Weapon press, until the press's result is seen.
+    weapon_press: Option<(usize, Vec2)>,
+    /// showcondition's lists from DLOG 143: the one open and the user items already pressed.
+    lists: crate::status_popup::Lists,
+    /// The scroll arrow held down and the way it moves the rows, until the button is let go or
+    /// the rows can move no further.
+    held_arrow: Option<i32>,
+    /// The shop or trade scroll bar part held down (side and step), until the button is let go.
+    held_shop_scroll: Option<(usize, i32)>,
     /// Whether the trade window shows rather than the Items window.
     pub trade: bool,
     /// Whether the next opening shows the trade window.
@@ -160,6 +203,10 @@ pub struct Inventory {
     last_point: Vec2,
     /// The sounds the last choice made.
     sounds: Vec<i16>,
+    /// The help and warnings the last choice made, in order.
+    feedback: Vec<centurions_core::feedback::GameFeedback>,
+    /// The pause, in ticks, the last choice made before anything else is done.
+    delay: u16,
     /// Actions the last choice leaves for the frames after it.
     follow_up: VecDeque<Action>,
     /// Preference item 12, Drop Item Protection.
@@ -177,6 +224,7 @@ impl Default for Inventory {
             quick_info: false,
             display_row: 0,
             drag: None,
+            thumb: None,
             warning: None,
             held: None,
             last_click: -1.,
@@ -186,14 +234,22 @@ impl Default for Inventory {
             information: None,
             information_item: None,
             information_fields: RefCell::new(None),
+            dragged_information: false,
             use_list: None,
             ammunition: None,
+            weapons: None,
+            weapon_press: None,
+            lists: Default::default(),
+            held_arrow: None,
+            held_shop_scroll: None,
             trade: false,
             trade_request: false,
             initems: false,
             unhighlighted: 0,
             last_point: Vec2::ZERO,
             sounds: vec![],
+            feedback: vec![],
+            delay: 0,
             follow_up: VecDeque::new(),
             drop_protection: false,
             dropped: None,
@@ -227,11 +283,15 @@ impl Inventory {
         self.category = 0;
         self.selected = None;
         self.drag = None;
+        self.thumb = None;
         self.rows.borrow_mut().clear();
         self.detail.borrow_mut().take();
         self.information = None;
+        self.dragged_information = false;
         self.use_list = None;
         self.ammunition = None;
+        self.lists = Default::default();
+        self.held_arrow = None;
         self.unhighlighted = 0;
         self.trade = std::mem::take(&mut self.trade_request);
         self.initems = !self.trade;
@@ -248,13 +308,25 @@ impl Inventory {
     pub fn trade_requested(&self) -> bool {
         self.trade_request
     }
-    /// Whether the item information window or the ammunition popup is open over the window.
+    /// Whether the item information window, the ammunition popup, the weapon menu or
+    /// showcondition's list is open over the window.
     pub fn popup_open(&self) -> bool {
-        self.information.is_some() || self.ammunition.is_some()
+        self.information.is_some()
+            || self.ammunition.is_some()
+            || self.weapons.is_some()
+            || self.lists.open.is_some()
     }
     /// The sounds the last choice made, for the game to play.
     pub fn take_sounds(&mut self) -> Vec<i16> {
         std::mem::take(&mut self.sounds)
+    }
+    /// The help and warnings the last choice made, in order, for the game to show.
+    pub fn take_feedback(&mut self) -> Vec<centurions_core::feedback::GameFeedback> {
+        std::mem::take(&mut self.feedback)
+    }
+    /// The pause the last choice made, in ticks.
+    pub fn take_delay(&mut self) -> u16 {
+        std::mem::take(&mut self.delay)
     }
     /// The next action a choice left for a later frame.
     pub fn take_follow_up(&mut self) -> Option<Action> {
@@ -267,6 +339,7 @@ impl Inventory {
     /// Original: items
     pub fn observe(&mut self, events: &[centurions_core::Event]) {
         use centurions_core::{Event, feedback::GameFeedback};
+        self.observe_weapon_press(events);
         let Some(count) = self.dropped.take() else {
             return;
         };
@@ -299,8 +372,7 @@ impl Inventory {
         }
     }
     /// Carries out a choice on the Items screen, returning the action for the game
-    /// to take, if any. A second-owner portrait gives warning 158 while a limited stock is being
-    /// taken.
+    /// to take, if any.
     ///
     /// Original: choice
     pub fn handle(
@@ -316,6 +388,12 @@ impl Inventory {
         }
         if self.ammunition.is_some() || matches!(action, Ammunition | CombatLoad(_)) {
             return Ok(self.handle_ammunition(action, state, content));
+        }
+        if self.weapons.is_some() {
+            return Ok(self.handle_weapons(action));
+        }
+        if self.lists.open.is_some() {
+            return Ok(self.handle_condition_list(action));
         }
         match action {
             OpenTrade => {
@@ -339,23 +417,24 @@ impl Inventory {
                 if side > 1 || member >= state.warriors.len() {
                     return Err("inventory warrior outside squad".into());
                 }
-                // The second owner cannot change while a limited stock is being taken.
-                if side == 1 && state.globals.limited_stock != 0 {
-                    self.warning = Some(158);
-                    return Ok(None);
+                let members = self.members;
+                // A member already shown, or the second owner while a limited stock is being
+                // taken, leaves both lists as they are.
+                let shown = [Some(members[0]), self.right_owner(state)];
+                if !shown.contains(&Some(member))
+                    && !(side == 1 && state.globals.limited_stock != 0)
+                {
+                    self.members[side] = member;
+                    self.scroll[side] = 0;
+                    if self.selected.is_some_and(|(selected, _)| selected == side) {
+                        self.selected = None;
+                    }
                 }
-                let scroll = self.scroll[side];
-                self.members[side] = member;
-                self.selected = None;
-                if !Self::shop(state) {
-                    return Ok(Some(Action::Command(Command::SwitchInventoryOwner {
-                        warrior: member,
-                        scroll,
-                        quick_info: self.quick_info,
-                        selected_row: self.display_row,
-                    })));
-                }
-                self.scroll[side] = 0;
+                return Ok(Some(Action::Command(Command::ChooseOwner {
+                    members,
+                    side,
+                    member,
+                })));
             }
             DragInformation { side, slot } => {
                 if !Self::shop(state) {
@@ -365,17 +444,11 @@ impl Inventory {
             }
             Item { side, slot } => {
                 let item = self.record(state, content, side, slot)?;
-                let activate = self.selected == Some((side, slot))
-                    && now - self.last_click < DOUBLE_CLICK_SECONDS;
                 // A worn item is held in place unless the Option key starts the move.
-                let worn = (side == 0 || !Self::shop(state)) && item.equipped() != 0;
+                let worn = !(side == 1 && self.stock_shown(state)) && item.equipped() != 0;
                 self.selected = Some((side, slot));
                 self.display_row = slot.saturating_sub(self.scroll[side]) as i16;
                 self.drag = (!worn).then_some((side, slot));
-                self.last_click = now;
-                if activate {
-                    return self.handle(Activate, state, content, now);
-                }
                 if worn {
                     self.warn_worn(now);
                 }
@@ -392,26 +465,37 @@ impl Inventory {
                 if side > 1 {
                     return Err("inventory pane unavailable".into());
                 }
-                let count = self.items(state, content, side)?.len();
-                if !Self::shop(state) {
-                    let before = self.scroll[side];
-                    let change =
-                        i16::try_from(delta).map_err(|_| "inventory scroll delta outside WORD")?;
-                    if state.globals.health_context.char_select_new == self.members[side] {
-                        let maximum = count.saturating_sub(11).min(30).max(before);
-                        self.scroll[side] =
-                            (before as i64 + i64::from(delta)).clamp(0, maximum as i64) as usize;
-                    }
-                    return Ok(Some(Action::Command(Command::ScrollInventory {
-                        warrior: self.members[side],
-                        scroll: before,
-                        delta: change,
-                        quick_info: self.quick_info,
-                    })));
+                let maximum = self.scroll_maximum(state, content, side)?;
+                let next = (self.scroll[side] as i32 + delta).clamp(0, maximum.max(0)) as usize;
+                self.held_shop_scroll = (next != self.scroll[side]).then_some((side, delta));
+                self.scroll[side] = next;
+            }
+            Thumb { side, grip } => {
+                if side > 1 {
+                    return Err("inventory pane unavailable".into());
                 }
-                self.scroll[side] = (self.scroll[side] as i32 + delta)
-                    .clamp(0, count.saturating_sub(9) as i32)
-                    as usize;
+                self.thumb = Some((side, grip, self.scroll_maximum(state, content, side)?));
+                return Ok(None);
+            }
+            Portrait(side) => {
+                let Some(owner) = self.owner(state, side) else {
+                    return Ok(None);
+                };
+                self.sounds.push(PORTRAIT_SOUND);
+                self.scroll = [0; 2];
+                self.selected = None;
+                self.follow_up.push_back(Action::Application(
+                    crate::application::ApplicationAction::OpenInformation(owner),
+                ));
+                self.follow_up
+                    .push_back(Action::Command(Command::RestoreItemsWindow {
+                        members: self.members,
+                        shop_family: self.category,
+                    }));
+                return Ok(Some(Action::Command(Command::ViewOwner {
+                    members: self.members,
+                    side,
+                })));
             }
             Information
             | CloseInformation
@@ -420,6 +504,12 @@ impl Inventory {
             | AmmunitionItem(_)
             | CloseAmmunition
             | CombatLoad(_)
+            | WeaponItem(_)
+            | CloseWeapons
+            | ConditionList(_)
+            | ConditionRow(_)
+            | CloseConditionList
+            | ScrollHeld(_)
             | ItemsWindow
             | OpenTrade
             | List
@@ -434,13 +524,12 @@ impl Inventory {
             | Trade
             | View => {}
             Wear { side, slot } => {
-                if side > 1 || (side == 1 && Self::shop(state)) {
+                let Some(warrior) = self.owner(state, side) else {
                     return Ok(None);
-                }
+                };
                 let item = self.record(state, content, side, slot)?;
                 self.selected = Some((side, slot));
                 self.display_row = slot.saturating_sub(self.scroll[side]) as i16;
-                let warrior = self.members[side];
                 return Ok(Some(Action::Command(if item.equipped() != 0 {
                     Command::UnequipItem { warrior, slot }
                 } else {
@@ -452,9 +541,21 @@ impl Inventory {
                 if family >= 5 {
                     return Err("shop category unavailable".into());
                 }
+                let shown = self.category;
                 self.category = family;
-                self.scroll[1] = 0;
-                self.selected = None;
+                // Every button but the middle one shows its family from the top; the middle one
+                // does so only while the stock shows and the family changes.
+                if family != 2 || (shown != family && self.stock_shown(state)) {
+                    self.scroll[1] = 0;
+                    if self.selected.is_some_and(|(side, _)| side == 1) {
+                        self.selected = None;
+                    }
+                }
+                return Ok(Some(Action::Command(Command::ChooseShopFamily {
+                    members: self.members,
+                    shown,
+                    family,
+                })));
             }
             Done => {
                 return Ok(Some(if Self::shop(state) {
@@ -464,58 +565,32 @@ impl Inventory {
                 }));
             }
             Refit(side) => {
-                if side > 1 {
-                    return Err("inventory pane unavailable".into());
-                }
-                return Ok(Some(Action::Command(Command::Reload {
-                    warrior: self.members[side],
-                })));
+                let Some(warrior) = self.owner(state, side) else {
+                    return Ok(None);
+                };
+                return Ok(Some(Action::Command(Command::Reload { warrior })));
             }
-            Transfer | Activate | Stockpile => {
+            Transfer | Stockpile => {
                 let (side, slot) = self.selected.ok_or("no inventory item selected")?;
                 let item = self.record(state, content, side, slot)?;
-                let warrior = self.members[side];
+                let stock = self.stock_shown(state);
+                let shopper = self.members[0];
+                let warrior = self.owner(state, side).unwrap_or(shopper);
                 let command = match action {
-                    Activate if Self::shop(state) && side == 1 => return Ok(None),
-                    Activate if Self::shop(state) => {
-                        if item.equipped() != 0 {
-                            Command::UnequipItem { warrior, slot }
-                        } else {
-                            Command::EquipItem { warrior, slot }
-                        }
-                    }
-                    Activate if centurions_core::typed_record(state, content).is_ok() => {
-                        Command::UseItem { warrior, slot }
-                    }
-                    Transfer if Self::shop(state) => {
-                        if side == 0 {
-                            Command::SellItem { warrior, slot }
-                        } else {
-                            Command::BuyItem {
-                                warrior: self.members[0],
-                                stock: slot,
-                            }
-                        }
-                    }
-                    Transfer => Command::TransferItem {
-                        from: warrior,
-                        to: self.members[1 - side],
-                        slot,
-                    },
-                    Stockpile if Self::shop(state) && side == 1 => Command::BuyItem {
-                        warrior: self.members[0],
+                    Transfer if stock && side == 0 => Command::SellItem { warrior, slot },
+                    Transfer | Stockpile if stock && side == 1 => Command::BuyItem {
+                        warrior: shopper,
                         stock: slot,
                     },
-                    Stockpile if item.category_code() == 26 => {
-                        Command::UseAmmunitionPack { warrior, slot }
-                    }
-                    Stockpile => return Err(RuleError::Refused { feedback: vec![] }),
-                    _ if item.equipped() != 0 => Command::UnequipItem { warrior, slot },
-                    _ if (1..=20).contains(&item.category_code()) => {
-                        Command::EquipItem { warrior, slot }
-                    }
+                    Transfer => Command::TransferItem {
+                        from: warrior,
+                        to: self
+                            .owner(state, 1 - side)
+                            .ok_or("inventory warrior unavailable")?,
+                        slot,
+                    },
                     _ if item.category_code() == 26 => Command::UseAmmunitionPack { warrior, slot },
-                    _ => Command::UseItem { warrior, slot },
+                    _ => return Err(RuleError::Refused { feedback: vec![] }),
                 };
                 return Ok(Some(Action::Command(command)));
             }
@@ -559,7 +634,7 @@ impl Inventory {
             InventoryAction::Item {
                 side: 1,
                 slot: cell,
-            } if Self::shop(state) => {
+            } if self.stock_shown(state) => {
                 self.selected = Some((1, cell));
                 if let Some((id, _)) = self.information_item.as_mut()
                     && let Ok(stock) = centurions_core::shop::stock_family(state, self.category)
@@ -571,7 +646,7 @@ impl Inventory {
                 retarget(member, slot, List::Shop, item)
             }
             InventoryAction::Item { side: 1, slot } => {
-                let member = self.members[1];
+                let member = self.right_owner(state)?;
                 self.information = Some((member, slot));
                 self.information_item = None;
                 retarget(member, slot, List::Owner, None)
@@ -589,13 +664,23 @@ impl Inventory {
             InventoryAction::CloseInformation => {
                 self.information = None;
                 self.information_item = None;
-                None
+                if !std::mem::take(&mut self.dragged_information) {
+                    return None;
+                }
+                // The window is put up again with both lists at their tops.
+                self.scroll = [0; 2];
+                Some(Action::Command(Command::RestoreItemsWindow {
+                    members: self.members,
+                    shop_family: self.category,
+                }))
             }
             _ => None,
         }
     }
     /// moveicon's option-drag opens the dialog on a shop window row instead
     /// of starting a drag.
+    ///
+    /// Original: moveicon
     fn drag_information(
         &mut self,
         state: &Session,
@@ -603,8 +688,12 @@ impl Inventory {
         side: usize,
         slot: usize,
     ) -> Option<Action> {
-        let warrior = self.members[0];
-        let stock = side == 1;
+        let stock = side == 1 && self.stock_shown(state);
+        let warrior = if stock {
+            self.members[0]
+        } else {
+            self.owner(state, side)?
+        };
         if stock {
             let (_, id, _) = centurions_core::shop::stock_family(state, self.category)
                 .ok()?
@@ -623,6 +712,7 @@ impl Inventory {
             self.information = Some((warrior, slot));
             self.information_item = None;
         }
+        self.dragged_information = true;
         Some(Action::Command(Command::ShowDraggedItemInformation {
             warrior,
             slot,
@@ -640,9 +730,21 @@ impl Inventory {
         self.information.is_some() && self.information_item.is_some_and(|(_, loot)| loot)
     }
     /// Ends a drag: an item dropped on the other warrior's list is transferred to
-    /// that warrior.
+    /// that warrior, and a scroll thumb let go moves its list to the place the thumb was dragged
+    /// to.
+    ///
+    /// Original: choice, moveicon
     pub fn release(&mut self, pointer: Option<Vec2>) -> Option<InventoryAction> {
         self.held = None;
+        if let Some((side, grip, maximum)) = self.thumb.take() {
+            let top = pointer?.y - f32::from(grip);
+            let value =
+                crate::presentation::scroll_bar::value_at(view::scroll_rect(side), top, maximum);
+            return Some(InventoryAction::Scroll {
+                side,
+                delta: value - self.scroll[side] as i32,
+            });
+        }
         let (side, slot) = self.drag.take()?;
         let pointer = pointer?;
         let destination = if pointer.x < 343. {
@@ -674,6 +776,51 @@ impl Inventory {
     pub fn take_warning(&mut self) -> Option<i16> {
         self.warning.take()
     }
+    /// The rows a held scroll arrow moves on this frame; letting the button go ends the scrolling.
+    ///
+    /// Original: items
+    pub fn held_scroll(&mut self, pressed: bool) -> Option<InventoryAction> {
+        if !pressed {
+            self.held_arrow = None;
+        }
+        self.held_arrow.map(InventoryAction::ScrollHeld)
+    }
+    /// While the mouse button stays down on a shop or trade scroll bar arrow or page area,
+    /// repeats the step until the button is released or the list reaches its end.
+    ///
+    /// Original: choice
+    pub fn held_shop_scroll(&mut self, pressed: bool) -> Option<InventoryAction> {
+        if !pressed {
+            self.held_shop_scroll = None;
+        }
+        self.held_shop_scroll
+            .map(|(side, delta)| InventoryAction::Scroll { side, delta })
+    }
+
+    /// The keys the shop and trade window answers: Return, Enter and 'd' press Done, and 'i'
+    /// leaves for the Items window. Escape is ignored.
+    ///
+    /// Original: choice
+    pub fn shop_key(&self) -> Option<InventoryAction> {
+        if self.information.is_some()
+            || self.ammunition.is_some()
+            || self.weapons.is_some()
+            || self.lists.open.is_some()
+        {
+            return None;
+        }
+        if is_key_pressed(KeyCode::Enter)
+            || is_key_pressed(KeyCode::KpEnter)
+            || is_key_pressed(KeyCode::D)
+        {
+            return Some(InventoryAction::Done);
+        }
+        if is_key_pressed(KeyCode::I) {
+            return Some(InventoryAction::ItemsWindow);
+        }
+        None
+    }
+
     /// Whether the button held on a worn item has earned another warning 60: one after the
     /// double-click time, then one every twenty ticks until the button is let go.
     ///
@@ -713,8 +860,46 @@ impl Inventory {
             .as_ref()
             .is_some_and(|p| p.presentation == Some(centurions_core::Presentation::Shop))
     }
+    /// The warrior whose pack the right list shows: the trade window's second warrior, or in a
+    /// shop the second owner, none while the stock shows.
+    pub(super) fn right_owner(&self, state: &Session) -> Option<usize> {
+        if Self::shop(state) {
+            state.globals.second_owner.map(usize::from)
+        } else {
+            Some(self.members[1])
+        }
+    }
+    /// The warrior whose pack `side` shows, none for the shop's stock.
+    pub(super) fn owner(&self, state: &Session, side: usize) -> Option<usize> {
+        match side {
+            0 => Some(self.members[0]),
+            1 => self.right_owner(state),
+            _ => None,
+        }
+    }
+    /// Whether the right list shows the shop's stock.
+    pub(super) fn stock_shown(&self, state: &Session) -> bool {
+        Self::shop(state) && state.globals.second_owner.is_none()
+    }
+    /// How far a list scrolls: nine rows short of its end, the stock over every slot of its
+    /// family, empty ones included.
+    ///
+    /// Original: change, Showitems
+    fn scroll_maximum(
+        &self,
+        state: &Session,
+        content: &Content,
+        side: usize,
+    ) -> Result<i32, RuleError> {
+        let rows = if side == 1 && self.stock_shown(state) {
+            STOCK_ROWS
+        } else {
+            self.items(state, content, side)?.len()
+        };
+        Ok(rows.saturating_sub(9) as i32)
+    }
     /// The items listed on `side`: a warrior's pack, or the shop's stock on the
-    /// right side in a shop.
+    /// right side in a shop while no second owner shows there.
     pub(super) fn items(
         &self,
         state: &Session,
@@ -724,7 +909,7 @@ impl Inventory {
         if side > 1 {
             return Err("inventory pane unavailable".into());
         }
-        if side == 1 && Self::shop(state) {
+        if side == 1 && self.stock_shown(state) {
             centurions_core::shop::stock_family(state, self.category)?
                 .into_iter()
                 .map(|(slot, id, _)| Ok((slot, centurions_core::shop::preview(content, id)?)))
@@ -732,7 +917,10 @@ impl Inventory {
         } else {
             state
                 .warriors
-                .get(self.members[side])
+                .get(
+                    self.owner(state, side)
+                        .ok_or("inventory warrior unavailable")?,
+                )
                 .ok_or("inventory warrior unavailable")?
                 .inventory()
                 .map(|items| items.into_iter().enumerate().collect())
@@ -765,7 +953,7 @@ pub(crate) fn draw_detail_plan(
                     205 => RED,
                     273 => SKYBLUE,
                     341 => GREEN,
-                    409 => BLUE,
+                    409 => BLUE_COLOR,
                     33 => BLACK,
                     _ => YELLOW,
                 }
@@ -814,3 +1002,4 @@ mod items_choice;
 mod items_window;
 mod portraits;
 mod view;
+mod weapons;

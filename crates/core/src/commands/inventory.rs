@@ -28,12 +28,32 @@ pub(super) fn execute(
             scroll,
             quick_info.then_some(selected_row),
         ),
+        Command::SwitchStripOwner {
+            warrior,
+            scroll,
+            quick_info,
+            selected_row,
+        } => items::switch_strip_owner(
+            state,
+            content,
+            warrior,
+            scroll,
+            quick_info.then_some(selected_row),
+        ),
         Command::ScrollInventory {
             warrior,
             scroll,
             delta,
             quick_info,
-        } => items::scroll_inventory(state, content, warrior, scroll, delta, quick_info),
+            continued,
+        } => items::scroll_inventory(
+            state,
+            content,
+            warrior,
+            (scroll, delta),
+            quick_info,
+            continued,
+        ),
         Command::HighlightInventoryRow {
             warrior,
             scroll,
@@ -219,6 +239,33 @@ pub(super) fn execute(
             scroll,
             row,
         } => items::split_item(state, content, warrior, (scroll, row)),
+        Command::PressWeapon { warrior } => items::press_weapon(state, warrior),
+        Command::ChangeWeapon { warrior, slot } => {
+            items::choose_weapon(state, content, warrior, slot)
+        }
+        Command::OpenTrade { members } => shop::trade(state, content, members),
+        Command::ChooseOwner {
+            members,
+            side,
+            member,
+        } => equipment::choose_owner(state, content, members, side, member),
+        Command::ChooseListedItem {
+            warrior,
+            choice,
+            every_member,
+        } => items::choose_listed_item(state, content, warrior, choice, every_member),
+        Command::RestoreItemsWindow {
+            members,
+            shop_family,
+        } => equipment::restore_window(state, content, members, shop_family),
+        Command::ChooseShopFamily {
+            members,
+            shown,
+            family,
+        } => equipment::choose_family(state, content, members, shown, family),
+        Command::ViewOwner { members, side } => {
+            equipment::view_owner(state, content, members, side)
+        }
         _ => unreachable!("command routed to wrong subsystem"),
     }
 }

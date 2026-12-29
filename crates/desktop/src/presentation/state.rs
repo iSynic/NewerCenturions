@@ -44,6 +44,12 @@ impl UiState {
                         .queue
                         .push_back(centurions_core::feedback::GameFeedback::Sound { resource_id });
                 }
+                self.feedback.queue.extend(self.inventory.take_feedback());
+                let ticks = self.inventory.take_delay();
+                if ticks > 0 {
+                    self.delay_until = self.delay_until.max(get_time())
+                        + f64::from(ticks) / crate::TICKS_PER_SECOND;
+                }
                 Ok(result)
             }
             other => Ok(other),

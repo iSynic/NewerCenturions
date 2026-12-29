@@ -140,8 +140,11 @@ impl Application {
                         return Ok(HandleOutcome::Complete(next, events));
                     }
                     // A warrior of the old format is refused with warning 73.
-                    if warrior.record().version()? < 1 {
-                        events.push(warning(73));
+                    if let Err(error) = centurions_core::roster::admit_current_format(&warrior) {
+                        let centurions_core::RuleError::Refused { feedback } = error else {
+                            return Err(error);
+                        };
+                        events.extend(feedback.into_iter().map(Event::Feedback));
                         return Ok(HandleOutcome::Complete(next, events));
                     }
                     // minus blanks the added warrior's row until plus lists it again.
@@ -254,6 +257,7 @@ impl Application {
                     *state = candidate;
                     self.selection.modify_squad = false;
                     self.screen = Screen::Game;
+                    self.check_old_format(state, &mut events)?;
                 } else if self.squad.is_empty() {
                     self.screen = Screen::Title;
                 } else {
@@ -293,6 +297,7 @@ impl Application {
                     self.return_squad()?;
                     *state = candidate;
                     self.screen = Screen::Game;
+                    self.check_old_format(state, &mut events)?;
                 }
             }
             _ => unreachable!("application action routed to wrong screen"),
@@ -366,6 +371,23 @@ impl Application {
         self.squad.remove(member);
         Ok(())
     }
+    /// The squad dialog's Done ends with the old-format check: a squad holding a warrior of the old
+    /// format shows the two old-format messages and the program ends once they are read.
+    ///
+    /// Original: partyselect, bandaid
+    fn check_old_format(
+        &mut self,
+        state: &Session,
+        events: &mut Vec<Event>,
+    ) -> Result<(), centurions_core::RuleError> {
+        let messages = centurions_core::original_save::old_format_messages(state)?;
+        if !messages.is_empty() {
+            events.extend(messages.into_iter().map(Event::Feedback));
+            self.fatal_exit = true;
+        }
+        Ok(())
+    }
+
     /// Lists the chosen warriors in the roster again as the squad dialog closes: each in turn takes
     /// the first blank row.
     ///
@@ -618,9 +640,6 @@ impl Application {
         ] {
             let rect = Rect::new(origin.x + 221., origin.y + y, 50., 50.);
             assets.panel(id, rect);
-            if !enabled {
-                draw_rectangle(rect.x, rect.y, rect.w, rect.h, Color::new(0., 0., 0., 0.55));
-            }
             controls.push(Control {
                 rect,
                 enabled,

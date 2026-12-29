@@ -1,6 +1,6 @@
 mod items;
 mod scans;
-pub use items::{ITEM_EDITOR_CLOSE, ItemEditor};
+pub use items::ItemEditor;
 pub use scans::ScanEditor;
 mod controls;
 use crate::{

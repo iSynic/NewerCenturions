@@ -714,11 +714,17 @@ fn party_shop_treasure_and_battle_opcodes_match_original_newland() {
             );
             continue;
         }
-        let sounds: Vec<i16> = case
-            .n::<Vec<i16>>("sounds")
-            .into_iter()
-            .filter(|&s| s != 0)
+        // The harness records destroymonster as one call; its showresults adds the result line
+        // (-2, or -14 for creature byte 0xab) and the monster's sound word +0x6a, ahead of the
+        // script's own sounds.
+        let destroyed: Vec<Vec<u8>> = case
+            .array("calls")
+            .iter()
+            .filter_map(|call| call.as_str()?.strip_prefix("destroy ")?.parse().ok())
+            .map(|npc: usize| support::bytes(&case.array("npcs")[npc]))
             .collect();
+        let mut sounds: Vec<i16> = destroyed.iter().map(|npc| word(npc, 0x6a).unwrap()).collect();
+        sounds.extend(case.n::<Vec<i16>>("sounds").into_iter().filter(|&s| s != 0));
         assert_eq!(
             support::event_sounds(&events),
             sounds,
@@ -739,6 +745,17 @@ fn party_shop_treasure_and_battle_opcodes_match_original_newland() {
             .iter()
             .map(|call| call.as_str().unwrap())
             .filter(|call| !call.starts_with("effect"))
+            .collect();
+        let mut results = destroyed.iter();
+        let expected: Vec<String> = expected
+            .into_iter()
+            .flat_map(|call| {
+                let result = call.strip_prefix("destroy ").map(|npc| {
+                    let code = if results.next().unwrap()[0xab] != 0 { -14 } else { -2 };
+                    format!("result {} {code}", npc.parse::<i16>().unwrap() + 10)
+                });
+                std::iter::once(call.to_string()).chain(result)
+            })
             .collect();
         assert_eq!(calls, expected, "case {index} calls");
         for (member, after) in case.array("party_after").iter().enumerate() {

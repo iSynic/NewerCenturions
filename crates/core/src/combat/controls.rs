@@ -49,22 +49,50 @@ pub fn actor(state: &Session) -> Result<usize, RuleError> {
         .ok_or(RuleError::Refused { feedback: vec![] })
 }
 
+/// The tutorial pages a control press in a battle offers about the warrior whose turn it is: one
+/// when he has no movement left, one when he has fewer than two action points.
+///
+/// Original: combatchoice
+pub(crate) fn turn_hints(state: &Session, member: usize) -> Result<Vec<Event>, RuleError> {
+    let warrior = state
+        .warriors
+        .get(member)
+        .ok_or("hinted warrior outside squad")?
+        .record();
+    let mut events = vec![];
+    if warrior.movement()? < 1 {
+        events.push(Event::Feedback(GameFeedback::Tutorial {
+            first: 84,
+            last: 84,
+        }));
+    }
+    if warrior.action_points()? < 2 {
+        events.push(Event::Feedback(GameFeedback::Tutorial {
+            first: 85,
+            last: 85,
+        }));
+    }
+    Ok(events)
+}
+
 /// Puts the current turn on automatic; standing automation is a separate toggle.
 ///
 /// Original: combatchoice
 pub fn automatic(state: &mut Session) -> Result<Vec<Event>, RuleError> {
     let member = actor(state)?;
+    let mut events = turn_hints(state, member)?;
     let warriors = &mut state.warriors[member];
     if warriors.record().computer_control()? == 0 {
         warriors.record_mut().set_computer_control(1);
     }
-    Ok(vec![
+    events.extend([
         Event::Feedback(GameFeedback::Tutorial {
             first: 120,
             last: 120,
         }),
         Event::Sound { resource_id: 141 },
-    ])
+    ]);
+    Ok(events)
 }
 
 /// Toggles a warrior's standing automation, separate from the computer-control
@@ -197,7 +225,14 @@ pub fn undo(state: &mut Session, content: &Content) -> Result<Vec<Event>, RuleEr
         },
     ];
     effects.extend(
-        runtime::initialize_active_turn(combat, &mut state.warriors, mission, &mut state.random)?.0,
+        runtime::initialize_active_turn(
+            combat,
+            &mut state.warriors,
+            mission,
+            &mut state.globals.extra_record,
+            &mut state.random,
+        )?
+        .0,
     );
     Ok(effects)
 }
@@ -257,87 +292,40 @@ pub fn escape(state: &mut Session, content: &Content) -> Result<Vec<Event>, Rule
     super::retreat::leave(state, content, member, false)
 }
 
-/// The inventory slots the warrior can switch to: the items of category 15, then those of category
-/// 2.
-pub fn weapons(state: &Session) -> Result<Vec<usize>, RuleError> {
-    let member = actor(state)?;
-    let inventory = state.warriors[member].inventory()?;
-    Ok([15_u8, 2]
-        .into_iter()
-        .flat_map(|kind| {
-            inventory
-                .iter()
-                .enumerate()
-                .filter(move |(_, item)| (item.category_code() as i8).unsigned_abs() == kind)
-                .map(|(slot, _)| slot)
-        })
-        .collect())
-}
-
-/// Changes the equipped weapon, at the cost of one attack.
+/// The weapon menu of the warrior whose turn it is.
 ///
 /// Original: changeweapon
+pub fn weapons(state: &Session) -> Result<Vec<usize>, RuleError> {
+    crate::equipment::weapon_menu(&state.warriors[actor(state)?])
+}
+
+/// The weapon menu's choice for the warrior whose turn it is; the action then ends as any other.
+///
+/// Original: combatchoice, changeweapon
 pub fn select_weapon(
     state: &mut Session,
     content: &Content,
     slot: usize,
 ) -> Result<Vec<Event>, RuleError> {
     let member = actor(state)?;
-    if !weapons(state)?.contains(&slot) {
-        return Err("combat weapon slot invalid".into());
-    }
-    let inventory = state.warriors[member].inventory()?;
-    let kind = inventory[slot].category_code() as i8;
-    let old = inventory
-        .iter()
-        .position(|item| item.equipped() != 0 && item.category_code() as i8 == kind);
-    let mut events = vec![Event::Sound { resource_id: 405 }];
-    let mut selected = inventory[slot].clone();
-    if kind > 0
-        && let Some(old) = old
-    {
-        events.extend(crate::equipment::unequip(state, content, member, old)?);
-        if old == slot {
-            selected.0[9] = 0;
-        }
-    }
-    // Unequipping compacts the inventory; recover this entry by its complete original record.
-    let slot = state.warriors[member]
-        .inventory()?
-        .iter()
-        .position(|item| *item == selected)
-        .ok_or("combat weapon moved unexpectedly")?;
-    state.load_item(content, selected.id())?;
-    state.globals.inventory_record = selected.clone();
-    let worn = crate::equipment::wear(
-        &state.warriors[member],
-        content,
-        state.land(content).ok_or("weapon map missing")?,
-        slot,
-        false,
-    )?;
-    state.apply_equipment_globals(&worn.global_writes)?;
-    events.extend(
-        worn.sounds_before_level_message()
-            .iter()
-            .map(|&resource_id| Event::Sound { resource_id }),
-    );
-    events.extend(
-        worn.warnings
-            .iter()
-            .map(|&index| Event::Feedback(GameFeedback::Warning { index })),
-    );
-    events.extend(worn.level_message());
-    state.warriors[member] = worn.warrior;
-    let warriors = &mut state.warriors[member];
-    let ap = warriors.record().action_points()?.wrapping_sub(1);
-    warriors.record_mut().set_action_points(ap);
-    crate::items::compact(&mut state.warriors[member])?;
+    let (mut events, _) = crate::equipment::change_weapon(state, content, member, Some(slot))?;
+    events.extend(turn_hints(state, member)?);
     events.extend(runtime::finish_player_action(
         state,
         content,
         member as i16,
     )?);
+    Ok(events)
+}
+
+/// The weapon menu closing with no choice for the warrior whose turn it is: building the menu
+/// leaves the last weapon listed loaded, and nothing else changes.
+///
+/// Original: combatchoice, changeweapon
+pub fn close_weapons(state: &mut Session, content: &Content) -> Result<Vec<Event>, RuleError> {
+    let member = actor(state)?;
+    let mut events = crate::equipment::change_weapon(state, content, member, None)?.0;
+    events.extend(turn_hints(state, member)?);
     Ok(events)
 }
 
@@ -353,9 +341,14 @@ pub fn firearm_mode(
     if state.phase == Phase::Combat && actor(state)? != member {
         return Err(RuleError::Refused { feedback: vec![] });
     }
+    let mut effects = if state.phase == Phase::Combat {
+        turn_hints(state, member)?
+    } else {
+        vec![]
+    };
     let warriors = &state.warriors.get(member).ok_or("warrior outside squad")?;
     let was_enabled = warriors.record().toggle();
-    let mut effects = vec![Event::Sound { resource_id: 141 }];
+    effects.push(Event::Sound { resource_id: 141 });
     if enabled && warriors.record().equipped_weapon()? == 0 {
         effects.push(Event::Sound { resource_id: 6000 });
         return Ok(effects);
@@ -368,6 +361,7 @@ pub fn firearm_mode(
     if !enabled {
         // The loaded item's impact sound becomes the attack.
         let attack = if melee == 0 {
+            state.load_item(content, 0)?;
             natural
         } else {
             state.load_item(content, melee)?;

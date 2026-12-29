@@ -2,7 +2,7 @@
 use super::{Inventory, InventoryAction, items_window::ROWS};
 use crate::presentation::{Action, Inspection};
 use centurions_content::Content;
-use centurions_core::{Command, RuleError, Session};
+use centurions_core::{Command, RuleError, Session, feedback::GameFeedback};
 use macroquad::prelude::*;
 
 /// The sound of a button the Items window presses.
@@ -11,6 +11,10 @@ const BUTTON_SOUND: i16 = 141;
 const ROW_SOUND: i16 = 83;
 /// The sound of the View button.
 const VIEW_SOUND: i16 = 30005;
+/// The sound of showcondition's list opening.
+const LIST_SOUND: i16 = 609;
+/// The pause after Refit, in ticks.
+const REFIT_DELAY: u16 = 20;
 /// The widest a double-click may wander, in pixels across and down together.
 const DOUBLE_CLICK_SLOP: f32 = 5.;
 
@@ -26,26 +30,6 @@ pub enum RowGesture {
 }
 
 impl Inventory {
-    /// The warning a battle gives an owner who is not the warrior whose turn it is (warning 10),
-    /// or who has no action point left (warning 17).
-    fn turn_warning(state: &Session, owner: usize) -> Option<i16> {
-        let combat = state.combat.as_ref()?;
-        if combat.active_body() != Some(owner as i16) {
-            Some(10)
-        } else if state
-            .warriors
-            .get(owner)?
-            .record()
-            .action_points()
-            .unwrap_or(0)
-            < 1
-        {
-            Some(17)
-        } else {
-            None
-        }
-    }
-
     /// Carries out a choice in the Items window, returning the action for the game to take.
     ///
     /// Original: items
@@ -72,16 +56,19 @@ impl Inventory {
                     return Err("inventory warrior outside squad".into());
                 }
                 self.members[0] = member;
+                self.held_arrow = None;
                 self.scroll[0] = 0;
-                command(Command::SwitchInventoryOwner {
+                command(Command::SwitchStripOwner {
                     warrior: member,
                     scroll: 0,
                     quick_info: self.quick_info,
                     selected_row: self.display_row,
                 })
             }
-            Scroll { delta, .. } => {
+            Scroll { delta, .. } | ScrollHeld(delta) => {
+                let continued = matches!(action, ScrollHeld(_));
                 if delta > 0 && scroll >= 30 {
+                    self.held_arrow = None;
                     return Ok(None);
                 }
                 if state.globals.health_context.char_select_new == owner {
@@ -93,11 +80,17 @@ impl Inventory {
                         scroll
                     };
                 }
+                // The arrow keeps moving the rows while its button stays down, until a row cannot
+                // move.
+                self.held_arrow = (self.scroll[0] != scroll
+                    && (continued || is_mouse_button_down(MouseButton::Left)))
+                .then_some(delta.signum());
                 command(Command::ScrollInventory {
                     warrior: owner,
                     scroll,
                     delta: delta.signum() as i16,
                     quick_info: self.quick_info,
+                    continued,
                 })
             }
             Use if count == 0 => Ok(None),
@@ -121,14 +114,9 @@ impl Inventory {
                 })
             }
             Weapon => {
-                if let Some(index) = Self::turn_warning(state, owner) {
-                    self.warning = Some(index);
-                    return Ok(None);
-                }
-                Err(RuleError::Unsupported {
-                    action: "items.weapon",
-                    dependency: "changeweapon",
-                })
+                let (x, y) = mouse_position();
+                self.weapon_press = Some((owner, vec2(x, y)));
+                command(Command::PressWeapon { warrior: owner })
             }
             Drop => {
                 self.dropped = Some(count);
@@ -151,11 +139,26 @@ impl Inventory {
                 row,
             }),
             Refit(_) => {
+                self.feedback.push(GameFeedback::Tutorial {
+                    first: 41,
+                    last: 41,
+                });
                 if state.combat.is_some() {
-                    self.warning = Some(14);
+                    self.feedback.push(GameFeedback::Warning { index: 14 });
                     return Ok(None);
                 }
+                self.delay = REFIT_DELAY;
                 command(Command::Reload { warrior: owner })
+            }
+            ConditionList(items) => {
+                self.sounds.push(LIST_SOUND);
+                self.feedback.push(GameFeedback::Tutorial {
+                    first: if items { 9 } else { 10 },
+                    last: if items { 9 } else { 10 },
+                });
+                self.lists
+                    .open(owner, items, crate::application::command_modifier());
+                Ok(None)
             }
             View => {
                 self.sounds.push(BUTTON_SOUND);
@@ -178,7 +181,9 @@ impl Inventory {
                 self.members = [owner, (owner + 1) % state.warriors.len()];
                 self.scroll = [0; 2];
                 self.selected = None;
-                Ok(Some(Action::Command(self.context_command())))
+                command(Command::OpenTrade {
+                    members: self.members,
+                })
             }
             Done => {
                 self.initems = false;
@@ -187,6 +192,28 @@ impl Inventory {
                 command(Command::CloseItems { warrior: owner })
             }
             _ => Ok(None),
+        }
+    }
+
+    /// Carries out a choice while showcondition's list is open: a row closes the list on that
+    /// menu item, the wheel scrolls it, and anything else closes it with no choice.
+    ///
+    /// Original: showcondition
+    pub(super) fn handle_condition_list(&mut self, action: InventoryAction) -> Option<Action> {
+        let choice = match action {
+            InventoryAction::ConditionRow(choice) => choice,
+            InventoryAction::Scroll { delta, .. } => {
+                self.lists.scroll(delta);
+                return None;
+            }
+            _ => 0,
+        };
+        match self.lists.close(choice) {
+            Ok(command) => Some(Action::Command(command)),
+            Err(sound) => {
+                self.sounds.push(sound);
+                None
+            }
         }
     }
 

@@ -78,7 +78,7 @@ impl TurnDispatch {
     }
 
     /// Whether the death and round stories run no deeper than when the script began.
-    fn at_depth(&self, state: &Session) -> bool {
+    pub(super) fn at_depth(&self, state: &Session) -> bool {
         RoundDispatch::death_depth(state) <= self.death_depth
             && Self::round_depth(state) <= self.round_depth
     }
@@ -189,8 +189,13 @@ pub(crate) fn initialize_session(
             state.globals.possessed = 1;
             warrior.record_mut().set_computer_control(1);
         }
-        let (events, skipped) =
-            initialize_active_turn(combat, &mut state.warriors, mission, &mut state.random)?;
+        let (events, skipped) = initialize_active_turn(
+            combat,
+            &mut state.warriors,
+            mission,
+            &mut state.globals.extra_record,
+            &mut state.random,
+        )?;
         return Ok((events, TurnInitialization::Ready(skipped)));
     }
     let tables = mission.combat.as_ref().ok_or("turn tables missing")?;
@@ -200,6 +205,7 @@ pub(crate) fn initialize_session(
         mission,
         &tables.monsters,
         &tables.encounters,
+        &state.globals.extra_record,
         &mut state.random,
     )?;
     if let Some(record) = turn.extra_record {
@@ -306,6 +312,23 @@ pub(crate) fn finish_returning(
     state: &mut Session,
     content: &Content,
 ) -> Result<Vec<Event>, RuleError> {
+    finish_returning_inner(state, content, false)
+}
+
+/// Returns the interrupted script after ordinary battle rewards have already settled and refitted
+/// the party.
+pub(crate) fn finish_returning_prepared(
+    state: &mut Session,
+    content: &Content,
+) -> Result<Vec<Event>, RuleError> {
+    finish_returning_inner(state, content, true)
+}
+
+fn finish_returning_inner(
+    state: &mut Session,
+    content: &Content,
+    prepared: bool,
+) -> Result<Vec<Event>, RuleError> {
     let mut events = vec![];
     if !state
         .turn_dispatch
@@ -332,11 +355,20 @@ pub(crate) fn finish_returning(
         && state.combat.is_none()
         && !super::monster_return::owns_pending_return(state)
     {
-        events.extend(super::finish_battle_wrapper(state, content)?);
+        if prepared
+            && state.ordinary_battle_rewards.is_none()
+            && state.selected_battle_treasure.is_none()
+        {
+            events.extend(super::battle_return::finish_prepared_battle_wrapper(
+                state, content,
+            )?);
+        } else {
+            events.extend(super::finish_battle_wrapper(state, content)?);
+        }
     } else {
         events.extend(super::selected_rewards::after_movement(state, content)?);
     }
-    events.extend(finish_returning(state, content)?);
+    events.extend(finish_returning_inner(state, content, false)?);
     Ok(events)
 }
 

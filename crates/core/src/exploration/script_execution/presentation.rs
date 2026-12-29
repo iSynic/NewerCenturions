@@ -1,6 +1,6 @@
 //! Script operations that show text, pictures, sounds and choices.
 use super::super::{StoryBattle, begin_story_battle, dialogue, finish_script, unsupported};
-use super::{ExtraIndex, Operation, ScriptStep, load_extra};
+use super::{Operation, ScriptStep, load_extra};
 use crate::{Event, Presentation, RuleError, Session};
 use centurions_content::Content;
 use centurions_content::mission::OpeningMission;
@@ -55,6 +55,8 @@ pub(super) fn execute(
             if remaining < 1 {
                 return Err(unsupported("story.opcode", "pick with nobody to pick"));
             }
+            // A new pick lets the next text choose the picked-member token's member again.
+            state.named_member = crate::story::text::no_named_member();
             state.globals.party_track.fill(0);
             let position = state.exploration.as_mut().unwrap();
             position.presentation = Some(Presentation::PartyPick {
@@ -121,7 +123,7 @@ pub(super) fn execute(
             let extra = &load_extra(
                 &mut state.globals,
                 map,
-                ExtraIndex::Signed(parameter),
+                parameter,
                 Some("story extras unavailable"),
             )?;
             let id = if operation == Operation::DisplayRandomString {
@@ -131,18 +133,22 @@ pub(super) fn execute(
                 word(extra, 8)?
             };
             if id != 0 || operation == Operation::DisplayRandomString {
+                let text = dialogue(map, state, id)?;
                 let position = state.exploration.as_mut().unwrap();
-                position.presentation = Some(Presentation::Dialogue {
-                    id,
-                    text: dialogue(map, &state.warriors, id)?,
-                });
+                position.presentation = Some(Presentation::Dialogue { id, text });
                 effects.push(Event::StoryPresented);
                 return Ok(ScriptStep::Pause);
             }
         }
         Operation::Dialogue => {
-            let text = dialogue(map, &state.warriors, parameter)?;
-            position.presentation = Some(Presentation::Dialogue {
+            if parameter == 0 {
+                return Ok(ScriptStep::Continue);
+            }
+            let text = dialogue(map, state, parameter)?;
+            if parameter < 0 {
+                return Ok(ScriptStep::Continue);
+            }
+            state.exploration.as_mut().unwrap().presentation = Some(Presentation::Dialogue {
                 id: parameter,
                 text,
             });
@@ -162,13 +168,15 @@ pub(super) fn execute(
             load_extra(
                 &mut state.globals,
                 map,
-                ExtraIndex::Signed(parameter),
+                parameter,
                 Some("story extras unavailable"),
             )?;
             let previous = cursor
                 .checked_sub(1)
                 .ok_or_else(|| RuleError::Invalid("question text missing".into()))?;
-            let text = map.dialogue(StoryRecord(&script.record).parameter(previous)?)?;
+            let id = StoryRecord(&script.record).parameter(previous)?;
+            let text = dialogue(map, state, id)?;
+            let position = state.exploration.as_mut().unwrap();
             position.presentation = Some(Presentation::Question {
                 extra: parameter,
                 text,
@@ -191,10 +199,8 @@ pub(super) fn execute(
             script.persist = true;
             script.persist_cell = script.registers;
         }
+        // Any TEXT resource plays; one the scenario does not have plays as an empty page.
         Operation::Movie => {
-            if !map.movies.contains_key(&parameter) && parameter != 1000 {
-                return Err(unsupported("story.movie", "other TEXT resources"));
-            }
             position.presentation = Some(Presentation::Prologue {
                 resource_id: parameter,
             });
@@ -216,7 +222,7 @@ pub(super) fn execute(
             return Ok(ScriptStep::Pause);
         }
         Operation::MapEffect => {
-            let extra = &load_extra(&mut state.globals, map, ExtraIndex::Signed(parameter), None)?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             let effect = MapEffectExtra(extra);
             effects.push(Event::OutdoorEffect {
                 effect: effect.effect()?,
@@ -226,7 +232,10 @@ pub(super) fn execute(
                 delay: effect.delay()?,
             });
         }
+        // The choice lets the next text choose the picked-member token's member again.
         Operation::ChooseWarrior => {
+            state.named_member = crate::story::text::no_named_member();
+            let position = state.exploration.as_mut().unwrap();
             position.presentation = Some(Presentation::WarriorChoice { extra: parameter });
             effects.push(Event::StoryPresented);
             return Ok(ScriptStep::Pause);

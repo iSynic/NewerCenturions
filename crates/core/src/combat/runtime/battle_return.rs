@@ -31,7 +31,7 @@ pub(super) fn finish_victory(
     Ok(events)
 }
 
-/// Shows the survivors screen with its sound when monsters survive to be shown; nothing happens
+/// Shows the survivors screen with its sounds when monsters survive to be shown; nothing happens
 /// when allies are suspended or none survive.
 pub(crate) fn begin_survivors(state: &mut Session) -> Result<Option<Vec<Event>>, RuleError> {
     if state.suspend_allies != 0 {
@@ -47,17 +47,44 @@ pub(crate) fn begin_survivors(state: &mut Session) -> Result<Option<Vec<Event>>,
     if state.survivors.is_none() {
         return Ok(None);
     }
+    let events = survivors_opened(records, &mut state.random)?;
     state
         .exploration
         .as_mut()
         .ok_or("survivor map missing")?
         .presentation = Some(Presentation::Survivors);
-    Ok(Some(vec![
+    Ok(Some(events))
+}
+
+/// The survivors dialog opens with the first monster's footstep sound when it has one, then one of
+/// the four dialog sounds, and raises the tutorial pages on choosing who stays.
+///
+/// Original: bodycount
+pub(crate) fn survivors_opened(
+    records: &[centurions_content::combat::MonsterRecord],
+    random: &mut crate::RandomState,
+) -> Result<Vec<Event>, RuleError> {
+    let mut events = vec![];
+    let footsteps = match records.first() {
+        Some(record) => record.record().movement_sound()?,
+        None => 0,
+    };
+    if footsteps != 0 {
+        events.push(Event::Sound {
+            resource_id: footsteps,
+        });
+    }
+    events.extend([
         Event::Sound {
-            resource_id: 29999_i16.wrapping_add(state.random.bound(4)),
+            resource_id: 29999_i16.wrapping_add(random.bound(4)),
         },
+        Event::Feedback(crate::feedback::GameFeedback::Tutorial {
+            first: 34,
+            last: 35,
+        }),
         Event::StoryPresented,
-    ]))
+    ]);
+    Ok(events)
 }
 
 /// Closes the survivors screen and opens the reward window: the booty is dealt by the reward mode,
@@ -232,9 +259,10 @@ fn finish_wrapper(
     events.push(Event::BattleEnded { victory });
     if state.battle_after_message != 0 {
         let map = state.land(content).unwrap();
+        let id = state.battle_after_message;
         events.push(Event::Message {
-            id: state.battle_after_message,
-            text: map.dialogue(state.battle_after_message)?,
+            id,
+            text: crate::exploration::dialogue(map, state, id)?,
         });
     }
     state.battle_after_message = 0;

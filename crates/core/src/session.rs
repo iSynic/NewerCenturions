@@ -10,6 +10,11 @@ use centurions_content::records::{ItemDefinition, RegionTable};
 use centurions_content::{Content, InventoryRecord, Warrior};
 
 impl Session {
+    /// Sets the command preferences used for direct session calls.
+    pub fn set_command_preferences(&mut self, preferences: CommandPreferences) {
+        self.command_preferences = preferences;
+    }
+
     /// Loads the definition of item `id` into the loaded-item globals.
     ///
     /// Original: loaditem
@@ -74,6 +79,7 @@ impl Session {
             party_currency: 0,
             library_random_seed: 1,
             library_random_draws: 0,
+            named_member: crate::story::text::no_named_member(),
             combat_story: None,
             out_of_combat_walk_choice: None,
             monster_action: None,
@@ -511,7 +517,9 @@ impl Session {
                 || self.mission.as_deref() != content.scenario.as_ref().map(|s| s.name.as_str())
                 || !(0..90).contains(&position.x)
                 || !(0..90).contains(&position.y)
-                || !(position.fatigue == 1 || (4..=135).contains(&position.fatigue))
+                || !(self.phase == Phase::Combat
+                    || position.fatigue == 1
+                    || (4..=135).contains(&position.fatigue))
                 || position.facing > 1
                 || position
                     .script

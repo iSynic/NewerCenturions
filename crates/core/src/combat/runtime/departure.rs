@@ -55,6 +55,7 @@ pub fn warrior_departure_with_buffs(
             buffs,
             buffers: &mut Default::default(),
             display_writers: false,
+            bare_hand_bonus: 0,
             scan: None,
         },
     )
@@ -135,6 +136,7 @@ pub(crate) fn move_actor_with_reactions(
     buffs: &[u8],
     buffers: &mut crate::ammunition::LoadedItems,
     display_writers: bool,
+    bare_hand_bonus: i16,
     mut scan: Option<NeighborScan<'_>>,
     events: &mut Vec<Event>,
 ) -> Result<enemy::EnemyMove, RuleError> {
@@ -174,6 +176,7 @@ pub(crate) fn move_actor_with_reactions(
                     buffs,
                     buffers,
                     display_writers,
+                    bare_hand_bonus,
                     scan: scan.as_mut().map(|context| NeighborScan {
                         char_select_new: context.char_select_new,
                         party_track: &mut *context.party_track,

@@ -16,8 +16,8 @@ pub(crate) use packets::{
 pub use packets::{load_packet, select_packet};
 mod selection;
 pub(crate) use selection::{
-    SelectionView, select_firearm_from_view, select_firearm_targets_beside, select_spell_from_view,
-    select_spell_info_from_view, select_targets_beside,
+    SelectionView, best_choice, select_firearm_from_view, select_firearm_targets_beside,
+    select_spell_from_view, select_spell_info_from_view, select_targets_beside,
 };
 pub use selection::{
     SpellSelection, SpellTarget, select_firearm_targets, select_spell_info_targets, select_targets,

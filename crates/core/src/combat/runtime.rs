@@ -14,7 +14,7 @@ pub(crate) struct TurnOutcome {
 
 mod actors;
 pub use actors::neighbors;
-use actors::{FireOutcome, has_active_warrior, hostile, neighbors_at, refusal, spell_identity};
+use actors::{FireOutcome, has_active_warrior, neighbors_at, refusal, spell_identity};
 mod attacks;
 mod out_of_combat_attack;
 mod out_of_combat_warrior;
@@ -74,10 +74,11 @@ pub(crate) use medical::{refresh_active_item_context, refresh_item_context};
 mod party_psi;
 pub use party_psi::party_psi;
 mod fast_spell;
-pub use fast_spell::fast_spell;
+pub use fast_spell::{check_keypad, fast_spell};
 mod ammunition;
 pub use ammunition::fit_ammunition;
 mod shooting;
+use shooting::{fire_search_shot, load_search_shot};
 pub use shooting::{player_shoot, player_shoot_action, player_shoot_immediate};
 pub(crate) use shooting::{
     player_shoot_at_action, player_shoot_locations_action, player_shoot_targets_action,

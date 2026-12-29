@@ -31,6 +31,21 @@ pub struct Request {
     pub icon: i16,
 }
 
+/// Whether the portrait picker, or the combat icon picker when `portrait` is false, can give a
+/// warrior of `race` the figure `resource`: one of the six cells of its race or a cell of the five
+/// pages of 24. Every cell can be chosen, so the figure need not be installed.
+///
+/// Original: portrait, iconpicture
+pub fn choosable_figure(race: i16, resource: i16, portrait: bool) -> bool {
+    let figure = if portrait {
+        resource
+    } else {
+        resource.wrapping_sub(9000)
+    };
+    let race_first = i32::from(race) * 6 + 251;
+    (257..=376).contains(&figure) || (race_first..race_first + 6).contains(&i32::from(figure))
+}
+
 /// Builds a new warrior's record from the dialog's choices: race and MOS profiles, rolled
 /// attributes, starting skills, resistances and conditions. Starting items are given separately
 /// by `initial_items`.
@@ -64,19 +79,12 @@ pub fn generate(
             "warrior name must fit the original 30-byte field".into(),
         ));
     }
-    for (owner, id) in [
-        ("/Portraits", request.portrait),
-        ("/Tacticals", request.icon),
-    ] {
-        if !content
-            .resources
-            .iter()
-            .any(|r| r.original.ends_with(owner) && r.r#type == "cicn" && r.id == id)
-        {
-            return Err(RuleError::Invalid(
-                "creation appearance resource missing".into(),
-            ));
-        }
+    if !choosable_figure(request.race, request.portrait, true)
+        || !choosable_figure(request.race, request.icon, false)
+    {
+        return Err(RuleError::Invalid(
+            "creation appearance is outside the pickers".into(),
+        ));
     }
     let game_text = GameText::load(content, std::path::Path::new("."))?;
     let mut b = vec![0; WARRIOR_BYTES];
@@ -300,17 +308,24 @@ pub fn initial_items(
     }
     *warrior = candidate;
     crate::equipment::calculate_weight(warrior, content)?;
+    // Weighing loads each item in turn and wearing loads the item worn, so the last of them stays
+    // loaded.
+    let mut loaded = warrior.inventory()?.last().map(|item| item.id());
     for slot in 0..warrior.inventory()?.len() {
         if warrior.inventory()?[slot].id() == 1 {
             let result = crate::equipment::wear(warrior, content, mission, slot, false)?;
             // A new character has no Session yet to receive party-wide writes.
             crate::equipment::require_no_globals(&result.global_writes)?;
             *warrior = result.warrior;
+            loaded = Some(1);
         }
     }
     warrior
         .record_mut()
         .set_carried_credits(mos.starting_credits()?);
+    if let Some(id) = loaded {
+        state.load_item(content, id)?;
+    }
     // Starting items are worn without feedback.
     Ok(vec![])
 }

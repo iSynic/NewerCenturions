@@ -118,6 +118,7 @@ fn native_forced_attack_return_interrupts_with_the_moving_warrior_still_alive() 
             items: None,
             attacks: None,
             buffs: &[0; 20],
+            bare_hand_bonus: 0,
             buffers: &mut buffers,
             display_writers: false,
             scan: Some(native),
@@ -180,6 +181,7 @@ fn source_callback_list_changes_do_not_replace_the_callers_local_count() {
         items: None,
         attacks: None,
         buffs: &[0; 20],
+        bare_hand_bonus: 0,
         buffers: &mut buffers,
         display_writers: false,
         scan: Some(NeighborScan {

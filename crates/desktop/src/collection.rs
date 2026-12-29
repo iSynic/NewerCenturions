@@ -9,11 +9,14 @@ use centurions_content::{Content, InventoryRecord, word};
 use centurions_core::{Command, Presentation, Session};
 use macroquad::prelude::*;
 
-/// The booty cell the player has picked up and the member whose drop menu is open.
+/// The booty cell the player has picked up, the initial occupied count on entry,
+/// and the member whose drop menu is open.
 #[derive(Default)]
 pub struct Selection {
     pub slot: Option<usize>,
     pub drag: bool,
+    pub drag_origin: Option<Rect>,
+    pub initial_count: Option<usize>,
     pub drop: Option<usize>,
     pub drop_scroll: usize,
 }
@@ -40,6 +43,42 @@ pub fn active(state: &Session, ui: &UiState) -> bool {
             .exploration
             .as_ref()
             .is_some_and(|position| position.presentation == Some(Presentation::Loot))
+}
+
+/// Keeps the booty screen's entry item count in step with when the screen opens
+/// and closes, so taking the last item keeps the opening message and never shows
+/// the empty-loot summary box.
+///
+/// Original: booty
+pub fn sync(state: &Session, ui: &mut UiState) {
+    if !active(state, ui) {
+        ui.collection.initial_count = None;
+        ui.collection.drag = false;
+        ui.collection.drag_origin = None;
+        ui.collection.slot = None;
+        return;
+    }
+    if ui.collection.initial_count.is_none() {
+        let count = records(state, ui)
+            .iter()
+            .rposition(|item| item.id() != 0)
+            .map_or(0, |last| last + 1);
+        ui.collection.initial_count = Some(count);
+    }
+}
+
+/// The screen rectangle of a cell in the seven-column booty grid, if `slot` is
+/// visible on `page`.
+fn cell_rect(slot: usize, page: usize) -> Option<Rect> {
+    let cell = slot.checked_sub(page * 7)?;
+    (cell < 28).then(|| {
+        Rect::new(
+            4. + (cell % 7) as f32 * 68.,
+            24. + (cell / 7) as f32 * 102.,
+            64.,
+            100.,
+        )
+    })
 }
 
 /// The items in the cells: the crate's contents, or the battle's booty.
@@ -93,11 +132,13 @@ pub fn resolve(
         CollectionAction::Item(slot) => {
             ui.collection.slot = Some(slot);
             ui.collection.drag = true;
+            ui.collection.drag_origin = cell_rect(slot, ui.page);
             None
         }
         CollectionAction::Recipient(warrior) => {
             ui.selected = warrior;
             ui.collection.drag = false;
+            ui.collection.drag_origin = None;
             let slot = ui.collection.slot?;
             records(state, ui).get(slot).filter(|item| item.id() != 0)?;
             Some(Action::Command(
@@ -110,15 +151,17 @@ pub fn resolve(
         }
         CollectionAction::Store(slot) => {
             ui.collection.drag = false;
+            ui.collection.drag_origin = None;
             (ui.inspection != Some(Inspection::Crate))
                 .then_some(Action::Command(Command::StoreLoot { slot }))
         }
     }
 }
 
-/// Handles the booty screen's mouse wheel, drag and drop onto a recipient, and
-/// keys: Escape closes a crate or menu, Return gives the item to the selected warrior or, with
-/// nothing left to take, leaves the screen.
+/// Handles the booty screen's mouse wheel and the drag and drop of an item onto a
+/// recipient. The screen takes no keys: it is left only by its Done control.
+///
+/// Original: booty
 pub fn input(state: &Session, ui: &mut UiState, pointer: Option<Vec2>) -> Option<Action> {
     if ui.inventory.loot_information_open() {
         return is_key_pressed(KeyCode::Escape).then_some(Action::Inventory(
@@ -134,34 +177,32 @@ pub fn input(state: &Session, ui: &mut UiState, pointer: Option<Vec2>) -> Option
         let delta = -mouse_wheel().1.signum() as i32;
         ui.collection.drop_scroll = (ui.collection.drop_scroll as i32 + delta)
             .clamp(0, count.saturating_sub(24) as i32) as usize;
-        return is_key_pressed(KeyCode::Escape)
-            .then_some(Action::Collection(CollectionAction::CloseDrop));
+        return None;
     }
-    let count = records(state, ui)
-        .iter()
-        .filter(|item| item.id() != 0)
-        .count();
+    let list = records(state, ui);
+    let count = ui.collection.initial_count.unwrap_or_else(|| {
+        list.iter()
+            .rposition(|item| item.id() != 0)
+            .map_or(0, |last| last + 1)
+    });
     let pages = count.saturating_sub(28).div_ceil(7);
     let wheel = -mouse_wheel().1.signum() as i32;
     ui.page = (ui.page as i32 + wheel).clamp(0, pages as i32) as usize;
     if ui.collection.drag && is_mouse_button_released(MouseButton::Left) {
         ui.collection.drag = false;
-        if let Some(point) = pointer.filter(|p| p.x >= 480. && p.y >= 20.) {
-            let warrior = ((point.y - 20.) / 50.) as usize;
-            if warrior < state.warriors.len() {
-                return Some(Action::Collection(CollectionAction::Recipient(warrior)));
+        let origin = ui.collection.drag_origin.take();
+        if let Some(point) = pointer {
+            if point.x >= 480. && point.y >= 20. {
+                let warrior = ((point.y - 20.) / 50.) as usize;
+                if warrior < state.warriors.len() {
+                    return Some(Action::Collection(CollectionAction::Recipient(warrior)));
+                }
+            } else if origin.is_some_and(|rect| rect.contains(point))
+                && ui.selected < state.warriors.len()
+            {
+                return Some(Action::Collection(CollectionAction::Recipient(ui.selected)));
             }
         }
-    }
-    if is_key_pressed(KeyCode::Escape) && ui.inspection == Some(Inspection::Crate) {
-        return Some(Action::Close);
-    }
-    if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
-        return if count == 0 {
-            Some(done(state, ui))
-        } else {
-            Some(Action::Collection(CollectionAction::Recipient(ui.selected)))
-        };
     }
     None
 }
@@ -195,19 +236,32 @@ pub fn draw(
     draw_rectangle(0., 20., 800., 580., BLACK);
     assets.panel(207, Rect::new(0., 20., 480., 460.));
     assets.panel(226, Rect::new(0., 480., 800., 120.));
-    let items: Vec<_> = records(state, ui)
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| item.id() != 0)
-        .collect();
-    let page = ui.page.min(items.len().saturating_sub(28).div_ceil(7));
-    for (cell, (slot, item)) in items.iter().skip(page * 7).take(28).enumerate() {
+    let list = records(state, ui);
+    let initial_count = ui.collection.initial_count.unwrap_or_else(|| {
+        list.iter()
+            .rposition(|item| item.id() != 0)
+            .map_or(0, |last| last + 1)
+    });
+    let remaining_count = list.iter().filter(|item| item.id() != 0).count();
+    let page = ui.page.min(initial_count.saturating_sub(28).div_ceil(7));
+    let mut hovered_slot = None;
+    for cell in 0..28 {
+        let slot = page * 7 + cell;
+        if slot >= initial_count {
+            break;
+        }
+        let Some(item) = list.get(slot).filter(|item| item.id() != 0) else {
+            continue;
+        };
         let rect = Rect::new(
             4. + (cell % 7) as f32 * 68.,
             24. + (cell / 7) as f32 * 102.,
             64.,
             100.,
         );
+        if ui.pointer.is_some_and(|point| rect.contains(point)) {
+            hovered_slot = Some(slot);
+        }
         // PenMode srcCopy, ForeColor whiteColor, PaintRect over the cell.
         draw_rectangle(rect.x, rect.y, rect.w, rect.h, WHITE);
         let definition = content.items.get(item.id().unsigned_abs() as usize);
@@ -233,17 +287,17 @@ pub fn draw(
                 .globals
                 .loot_quality
                 .as_ref()
-                .and_then(|quality| quality.get(*slot))
+                .and_then(|quality| quality.get(slot))
                 .map_or(0, |value| *value as i8);
             draw_quality(assets, quality, icon_rect);
         }
-        if ui.collection.slot == Some(*slot) {
+        if hovered_slot == Some(slot) || ui.collection.slot == Some(slot) {
             draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1., YELLOW);
         }
         controls.push(Control {
             rect,
             enabled: true,
-            action: Action::Collection(CollectionAction::Item(*slot)),
+            action: Action::Collection(CollectionAction::Item(slot)),
         });
     }
     for (member, warrior) in state.warriors.iter().enumerate() {
@@ -265,41 +319,48 @@ pub fn draw(
         );
         assets.text(&warrior.name, 549., y + 20., 12, YELLOW);
         // Each warrior's row shows the movement allowed (the movement figure plus
-        // its bonus), the load carried and the load capacity, which sits five
-        // pixels further left once it needs five digits.
+        // its bonus), the load carried 72 pixels right of it and the load capacity
+        // 52 further, which sits five pixels further left once it needs five digits;
+        // the item count is 143 right of the movement and 22 pixels higher.
         let record = warrior.record();
         let movement = record
             .movement_max()
             .unwrap_or(0)
             .wrapping_add(record.movement_bonus().unwrap_or(0));
         let capacity = word(&warrior.bytes, 0x9d8).unwrap_or(0) as u16;
+        let left = 630.;
         let readouts = [
-            (movement.to_string(), 628.),
+            (movement.to_string(), left, 43.),
             (
                 (word(&warrior.bytes, 0x9d6).unwrap_or(0) as u16).to_string(),
-                698.,
+                left + 72.,
+                43.,
             ),
             (
                 capacity.to_string(),
-                if capacity <= 9999 { 752. } else { 747. },
+                left + 72. + if capacity <= 9999 { 52. } else { 47. },
+                43.,
+            ),
+            (
+                warrior
+                    .inventory()
+                    .map_or(0, |items| items.len())
+                    .to_string(),
+                left + 143.,
+                21.,
             ),
         ];
-        for (text, x) in readouts {
-            assets.text(&text, x, y + 44., 12, YELLOW);
+        for (text, x, baseline) in readouts {
+            assets.text(&text, x, y + baseline, 12, YELLOW);
         }
-        assets.text(
-            &warrior
-                .inventory()
-                .map_or(0, |items| items.len())
-                .to_string(),
-            775.,
-            y + 20.,
-            12,
-            YELLOW,
-        );
         let rect = Rect::new(480., y, 320., 50.);
         if ui.selected == member {
-            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1., YELLOW);
+            assets.panel(403, Rect::new(480., y, 10., 50.));
+        }
+        let hovered_target =
+            ui.collection.drag && ui.held_pointer.is_some_and(|point| rect.contains(point));
+        if hovered_target {
+            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2., WHITE);
         }
         controls.push(Control {
             rect,
@@ -333,7 +394,7 @@ pub fn draw(
         // STR# 3 string 0x47, 0x23 with items or credits, 0x24 when that also
         // has victory points, otherwise 0x22 with victory points.
         let mut id = 0x47;
-        if !items.is_empty() || tally.credits != 0 {
+        if initial_count > 0 || tally.credits != 0 {
             id = 0x23;
         }
         if tally.victory_points != 0 {
@@ -359,11 +420,14 @@ pub fn draw(
         assets.text(&first, 90. - width, 476., 12, YELLOW);
         let last = columns * page as i16 + wide * 8 + 20;
         assets.text(&last.to_string(), 125., 476., 12, YELLOW);
-        assets.text(&items.len().to_string(), 200., 476., 12, YELLOW);
+        assets.text(&remaining_count.to_string(), 200., 476., 12, YELLOW);
+    }
+    if !crate_view && initial_count == 0 {
+        draw_summary(assets, tally);
     }
     let rect = Rect::new(480., 430., 50., 50.);
     assets.panel(168, rect);
-    let enabled = ui.inspection == Some(Inspection::Crate) || items.is_empty();
+    let enabled = ui.inspection == Some(Inspection::Crate) || remaining_count == 0;
     if !enabled {
         draw_rectangle(rect.x, rect.y, rect.w, rect.h, Color::new(0., 0., 0., 0.45));
     }
@@ -372,12 +436,12 @@ pub fn draw(
         enabled,
         action: done(state, ui),
     });
-    let scrolls = items.len() > 28;
+    let scrolls = initial_count > 28;
     if scrolls {
         assets.panel(132, Rect::new(530., 430., 50., 50.));
         for (y, delta, enabled) in [
             (430., -1, page > 0),
-            (455., 1, page < items.len().saturating_sub(28).div_ceil(7)),
+            (455., 1, page < initial_count.saturating_sub(28).div_ceil(7)),
         ] {
             controls.push(Control {
                 rect: Rect::new(530., y, 50., 25.),
@@ -398,9 +462,14 @@ pub fn draw(
     assets.text(&tally.credits.to_string(), left + 20., 476., 12, YELLOW);
     // At 800 x 600, booty's first draw shows quickinfo for record 0; pointing
     // at a cell shows that cell's.
-    let shown = ui.collection.slot.or((wide != 0).then_some(0));
+    let shown = (ui.collection.drag)
+        .then_some(ui.collection.slot)
+        .flatten()
+        .or(hovered_slot)
+        .or(ui.collection.slot)
+        .or((wide != 0).then_some(0));
     if let Some(item) = shown
-        .and_then(|slot| records(state, ui).get(slot))
+        .and_then(|slot| list.get(slot))
         .filter(|item| item.id() != 0)
         && let Some(map) = state
             .exploration
@@ -409,8 +478,64 @@ pub fn draw(
     {
         ui.inventory.detail(content, map, item, false, assets);
     }
+    if ui.collection.drag
+        && let Some(point) = ui.held_pointer
+        && let Some(item) = ui
+            .collection
+            .slot
+            .and_then(|slot| list.get(slot))
+            .filter(|item| item.id() != 0)
+    {
+        let icon = content
+            .items
+            .get(item.id().unsigned_abs() as usize)
+            .and_then(|definition| {
+                centurions_content::records::ItemDefinition(definition)
+                    .icon()
+                    .ok()
+            })
+            .and_then(|id| assets.icons.get(&id))
+            .or_else(|| assets.icons.get(&6520));
+        if let Some(icon) = icon {
+            crate::assets::texture_in(icon, Rect::new(point.x - 16., point.y - 16., 32., 32.));
+        }
+    }
     if let Some(member) = ui.collection.drop {
         draw_drop_menu(state, assets, ui, member, controls);
+    }
+}
+
+/// The words around the victory points the squad receives.
+const SQUAD_POINTS: (u32, u32) = (0x403f9a, 0x403f88);
+/// The words around each member's share of the victory points.
+const MEMBER_POINTS: (u32, u32) = (0x403f74, 0x403f6e);
+/// The words around the credits the squad gains.
+const SQUAD_CREDITS: (u32, u32) = (0x403f5c, 0x403f52);
+
+/// With no loot to show, the booty screen sums up the battle in a box over the
+/// empty grid: the squad's victory points and each member's share when there are
+/// any, then the credits gained when there are any.
+///
+/// Original: booty, stringlong
+fn draw_summary(assets: &Assets, tally: centurions_core::BootyTally) {
+    assets.panel(182, Rect::new(90., 220., 320., 84.));
+    let line = |y: f32, (before, after): (u32, u32), amount: i32| {
+        let mut x = 100.;
+        for text in [
+            assets.game_text.text(before, true).unwrap_or_default(),
+            amount.to_string(),
+            assets.game_text.text(after, true).unwrap_or_default(),
+        ] {
+            assets.text(&text, x, y, 12, YELLOW);
+            x += assets.text_width(&text, 12);
+        }
+    };
+    if tally.victory_points != 0 {
+        line(240., SQUAD_POINTS, tally.victory_points);
+        line(252., MEMBER_POINTS, tally.share);
+    }
+    if tally.credits != 0 {
+        line(290., SQUAD_CREDITS, tally.credits);
     }
 }
 

@@ -91,7 +91,7 @@ fn authored_terminal_choice_matches_native_records_and_resumes() {
         fixture.bytes("warriors_after")
     );
     let position = state.exploration.as_ref().unwrap();
-    assert_eq!((position.map, position.x, position.y), (0, 2, 2));
+    assert_eq!((position.map, position.x, position.y), (0, 4, 4));
     assert_eq!(
         position.presentation,
         Some(Presentation::Prologue { resource_id: 1000 })

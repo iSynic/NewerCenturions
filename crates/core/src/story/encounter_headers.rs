@@ -121,13 +121,12 @@ impl EncounterHeaders {
                 break;
             }
             offset += size;
-            for slot in 0..count {
+            for label in self.labels.iter_mut().take(count) {
                 if clear {
-                    self.labels[slot] = vec![0; 256];
+                    *label = vec![0; 256];
                 }
                 let size = width.min(table.len() - offset);
                 if size != 0 {
-                    let label = &mut self.labels[slot];
                     let overlap = size.min(label.len());
                     label[..overlap].copy_from_slice(&table[offset..offset + overlap]);
                     if size > overlap {

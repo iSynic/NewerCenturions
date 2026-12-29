@@ -201,13 +201,18 @@ fn begin_selection(
     if state.suspend_allies == 0 {
         state.survivors = allies::prepare_survivors(&mut records)?;
     }
+    let opened = if state.survivors.is_some() {
+        Some(super::battle_return::survivors_opened(
+            &records,
+            &mut state.random,
+        )?)
+    } else {
+        None
+    };
     state.globals.monsters.store_records(records);
-    if state.survivors.is_some() {
+    if let Some(opened) = opened {
         state.exploration.as_mut().unwrap().presentation = Some(Presentation::Survivors);
-        events.push(Event::Sound {
-            resource_id: 29999_i16.wrapping_add(state.random.bound(4)),
-        });
-        events.push(Event::StoryPresented);
+        events.extend(opened);
     } else {
         events.extend(confirm(state, content)?);
     }

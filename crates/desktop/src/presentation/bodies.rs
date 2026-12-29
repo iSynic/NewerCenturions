@@ -32,6 +32,11 @@ pub(super) fn draw(
     let flashed = ui.playback.as_ref().and_then(|playback| playback.framed);
     // A held command-click frames the body it sweeps over in place of the acting body.
     let current = ui.combat_view.peeked().or(combat.active_body());
+    // centerstage frames the body it stepped the cursor to until the field is redrawn.
+    let stepped = ui
+        .combat_view
+        .stepped(state)
+        .filter(|_| ui.playback.is_none());
     for (index, warrior) in state.warriors.iter().enumerate() {
         let record = warrior.record();
         // showrange refreshes warriors in battle; drawbody needs stamina.
@@ -56,6 +61,7 @@ pub(super) fn draw(
                 in_spell
                     || skipped
                     || current == Some(index as i16)
+                    || stepped == Some(index as i16)
                     || flashed == Some(index as i16)
             }
         };
@@ -98,7 +104,7 @@ pub(super) fn draw(
         let framed = reveal
             || match combat.capture_actor {
                 Some(_) => targets.get(index).copied().unwrap_or(false),
-                None => in_spell || disabled || current == Some(body),
+                None => in_spell || disabled || current == Some(body) || stepped == Some(body),
             };
         if framed {
             frame(assets, column, rect);
@@ -125,6 +131,21 @@ pub(super) fn draw(
         {
             plot(texture, rect);
         }
+    }
+    draw_death(combat, assets, ui, view);
+}
+
+/// Plots the death cicn of the body being killed over its cells until they are cleared.
+///
+/// Original: killbody, destroymonster
+fn draw_death(combat: &Combat, assets: &Assets, ui: &UiState, view: (i32, i32)) {
+    let Some((body, icon)) = ui.playback.as_ref().and_then(|playback| playback.dying) else {
+        return;
+    };
+    if let Some((position, size)) = crate::combat_playback::Playback::body_cell(combat, body)
+        && let Some(texture) = assets.icons.get(&icon)
+    {
+        plot(texture, cell(position, size, view));
     }
 }
 

@@ -25,49 +25,68 @@ mod map_mutation;
 mod party;
 mod presentation;
 
-/// How a script parameter selects its EXTRA record.
-#[derive(Clone, Copy)]
-pub(super) enum ExtraIndex {
-    /// The parameter read as an unsigned number: a negative parameter selects far past the table.
-    Signed(i16),
-    /// The parameter's magnitude.
-    Magnitude(i16),
-    /// An index the caller has already converted.
-    Exact(usize),
-}
-
-/// Reads a script's extra record into the shared extra row and returns the row. A record at or
-/// past the end of the table overwrites only the bytes it has, leaving the rest of the row as it
-/// was. A land without an extra table is refused with `missing`, or a general message when none
+/// Reads a script's extra record into the shared extra row and returns the row. The parameter
+/// is read as an unsigned number, so a negative parameter selects far past the table. A record at
+/// or past the end of the table overwrites only the bytes it has, leaving the rest of the row as
+/// it was. A land without an extra table is refused with `missing`, or a general message when none
 /// is given.
 ///
 /// Original: loadextracode
 pub(super) fn load_extra(
     globals: &mut crate::Globals,
     map: &OpeningMission,
-    index: ExtraIndex,
+    parameter: i16,
     missing: Option<&'static str>,
 ) -> Result<Vec<u8>, RuleError> {
     let tables = map
         .combat
         .as_ref()
         .ok_or(missing.unwrap_or("story extra records missing"))?;
-    let id = match index {
-        ExtraIndex::Signed(parameter) => parameter as u16,
-        ExtraIndex::Magnitude(parameter) => parameter.unsigned_abs(),
-        ExtraIndex::Exact(index) => index as u16,
-    };
-    Ok(read_extra(globals, &tables.encounters, id))
+    Ok(read_extra(globals, &tables.encounters, parameter as u16))
 }
 
 /// Reads EXTRA record `id` of `table` over the shared extra row and returns the row.
 ///
 /// Original: loadextracode
 pub(crate) fn read_extra(globals: &mut crate::Globals, table: &[u8], id: u16) -> Vec<u8> {
+    read_extra_into(&mut globals.extra_record, table, id)
+}
+
+/// Reads EXTRA record `id`, taken as an unsigned number, over an extra row and returns the row. A
+/// record at or past the end of the table overwrites only the bytes it has, so a negative or too
+/// large number leaves the rest of the row as it was.
+///
+/// Original: loadextracode
+pub(crate) fn read_extra_into(row: &mut Vec<u8>, table: &[u8], id: u16) -> Vec<u8> {
     let read = ExtraTable(table).read(id);
-    globals.extra_record.resize(ExtraTable::RECORD_BYTES, 0);
-    globals.extra_record[..read.len()].copy_from_slice(read);
-    globals.extra_record.clone()
+    row.resize(ExtraTable::RECORD_BYTES, 0);
+    row[..read.len()].copy_from_slice(read);
+    row.clone()
+}
+
+/// Fills the names in the text of a simple or typed encounter the script has just put up; its
+/// choices are shown as written.
+///
+/// Original: encounter
+fn name_encounter(state: &mut Session) -> Result<(), RuleError> {
+    let Some(crate::Presentation::Menu { text, .. } | crate::Presentation::Typed { text, .. }) =
+        state
+            .exploration
+            .as_ref()
+            .and_then(|position| position.presentation.as_ref())
+    else {
+        return Ok(());
+    };
+    let filled = crate::story::text::fill_names(state, &text.clone())?;
+    if let Some(crate::Presentation::Menu { text, .. } | crate::Presentation::Typed { text, .. }) =
+        state
+            .exploration
+            .as_mut()
+            .and_then(|position| position.presentation.as_mut())
+    {
+        *text = filled;
+    }
+    Ok(())
 }
 
 /// Whether the script goes on to its next action or stops to wait for the player.
@@ -130,6 +149,7 @@ pub(crate) fn run_script(state: &mut Session, content: &Content) -> Result<Vec<E
                             &mut state.globals.encounter_headers,
                             false,
                         )?);
+                        name_encounter(state)?;
                         effects.push(Event::StoryPresented);
                         return Ok(effects);
                     }
@@ -144,6 +164,7 @@ pub(crate) fn run_script(state: &mut Session, content: &Content) -> Result<Vec<E
                         false,
                     )?;
                     if position.presentation.is_some() {
+                        name_encounter(state)?;
                         effects.push(Event::StoryPresented);
                         return Ok(effects);
                     }
@@ -164,6 +185,7 @@ pub(crate) fn run_script(state: &mut Session, content: &Content) -> Result<Vec<E
             opcode,
             parameter,
         );
+        let shown = effects.len();
         let step = match operation.adapter() {
             Adapter::Battles => {
                 battles::execute(operation, parameter, state, content, map, &mut effects)?
@@ -202,7 +224,13 @@ pub(crate) fn run_script(state: &mut Session, content: &Content) -> Result<Vec<E
                 &mut effects,
             )?,
         };
+        for event in &mut effects[shown..] {
+            if let Event::Message { text, .. } = event {
+                *text = crate::story::text::fill_names(state, text)?;
+            }
+        }
         if step == ScriptStep::Pause {
+            name_encounter(state)?;
             return Ok(effects);
         }
     }

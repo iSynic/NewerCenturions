@@ -76,6 +76,139 @@ pub(crate) fn press_use(
     Ok(events)
 }
 
+/// Weapon: the button's help comes first; in a battle the owner must be the warrior whose turn it
+/// is (warning 10) with an action point left (warning 17). The button then sounds and the owner's
+/// pack is tidied before the weapon menu opens.
+///
+/// Original: items
+pub(crate) fn press_weapon(state: &mut Session, owner: usize) -> Result<Vec<Event>, RuleError> {
+    admit(state, owner)?;
+    let events = vec![Event::Feedback(GameFeedback::Tutorial {
+        first: 60,
+        last: 60,
+    })];
+    if let Some(combat) = state.combat.as_ref() {
+        if combat.active_body() != Some(owner as i16) {
+            return warning(events, 10);
+        }
+        if state.warriors[owner].record().action_points()? < 1 {
+            return warning(events, 17);
+        }
+    }
+    super::compact(&mut state.warriors[owner])?;
+    Ok([events, vec![Event::Sound { resource_id: 141 }]].concat())
+}
+
+/// The weapon menu closing: the weapon changes, and when the change asks for it the owner's pack
+/// is tidied again and every row redrawn.
+///
+/// Original: items, changeweapon
+pub(crate) fn choose_weapon(
+    state: &mut Session,
+    content: &Content,
+    owner: usize,
+    choice: Option<usize>,
+) -> Result<Vec<Event>, RuleError> {
+    admit(state, owner)?;
+    // The menu opens in a battle only for the warrior whose turn it is, with an action point left.
+    if let Some(combat) = state.combat.as_ref()
+        && (combat.active_body() != Some(owner as i16)
+            || state.warriors[owner].record().action_points()? < 1)
+    {
+        return Err(RuleError::Refused { feedback: vec![] });
+    }
+    let (events, tidy) = equipment::change_weapon(state, content, owner, choice)?;
+    if tidy {
+        super::compact(&mut state.warriors[owner])?;
+        let scroll = usize::from(state.globals.inventory_scroll);
+        redraw(state, content, owner, scroll, 0, 10)?;
+    }
+    Ok(events)
+}
+
+/// The Items window's list of the owner's items closing on menu item `choice`, the owner's name
+/// being item 1. Opening the list loaded every listed item in turn, so the last one listed stays
+/// loaded. A later item, chosen from the owner's list alone, is worn or taken off as its row is
+/// unchecked or checked; any other close plays the closing sound. The display row numbered by the
+/// item less two is drawn again (row 0 when that is negative), and unless a checked item stayed
+/// on, the warrior panel is refreshed.
+///
+/// Original: items, showcondition
+pub(crate) fn choose_listed(
+    state: &mut Session,
+    content: &Content,
+    owner: usize,
+    choice: usize,
+    every_member: bool,
+) -> Result<Vec<Event>, RuleError> {
+    admit(state, owner)?;
+    if state.globals.health_context.char_select_new != owner {
+        return Err("listed item owner is not selected".into());
+    }
+    let members = if every_member {
+        0..state.warriors.len()
+    } else {
+        owner..owner + 1
+    };
+    let mut listed = vec![];
+    for member in members {
+        for slot in 0..100 {
+            let item = InventorySlots(&state.warriors[member].bytes).slot(slot)?;
+            if item.id() != 0 {
+                state.load_item(content, item.id())?;
+                if member == owner {
+                    listed.push(item.equipped() != 0);
+                }
+            }
+        }
+    }
+    let row = (choice as i16).wrapping_sub(2);
+    let checked = (choice > 1 && !every_member)
+        .then(|| listed.get(choice - 2).copied())
+        .flatten();
+    let (events, stays) = match checked {
+        Some(checked) => {
+            equipment::wear_or_remove_listed(state, content, owner, choice - 2, checked)?
+        }
+        None => (vec![Event::Sound { resource_id: 607 }], false),
+    };
+    let result = if stays { -1 } else { row };
+    let scroll = usize::from(state.globals.inventory_scroll);
+    let (first, last) = (result.max(0), result.clamp(0, 10));
+    if first <= last {
+        redraw(state, content, owner, scroll, first as usize, last as usize)?;
+    }
+    if result > -1 {
+        refresh_inventory_info_items(state, content, owner)?;
+    }
+    Ok(events)
+}
+
+/// The member strip: the shown owner's pack is tidied first, whatever the click lands on. A
+/// click on another member's cell then makes that member the owner, whose pack is tidied and
+/// drawn from the scroll position; any other click only sets the scroll position.
+///
+/// Original: items, compactitems
+pub(crate) fn switch_owner(
+    state: &mut Session,
+    content: &Content,
+    owner: usize,
+    scroll: usize,
+    quick_info: Option<i16>,
+) -> Result<Vec<Event>, RuleError> {
+    admit(state, owner)?;
+    check_scroll(scroll)?;
+    let shown = state.globals.health_context.char_select_new;
+    if let Some(warrior) = state.warriors.get_mut(shown) {
+        super::compact(warrior)?;
+    }
+    if shown == owner {
+        state.globals.inventory_scroll = scroll as u16;
+        return Ok(vec![]);
+    }
+    super::switch_inventory_owner(state, content, owner, scroll, quick_info)
+}
+
 /// Done: the owner's pack is tidied as the window closes.
 ///
 /// Original: items, compactitems

@@ -60,50 +60,12 @@ pub(crate) fn equipment_record(
     slot: usize,
     fit: Fit,
 ) -> Result<(Warrior, Vec<i16>, Vec<GlobalWrite>), RuleError> {
-    equipment_record_inner(warrior, content, slot, fit, Force::Checked)
-}
-
-/// Takes an item off a warrior as the editor does: on a blank item record, and without the refusal
-/// that keeps a shield battery on while a power shield (class 13 or 14) is worn. Returns the
-/// warrior, the warnings raised and the party-wide values written.
-pub(crate) fn equipment_record_forced(
-    warrior: &Warrior,
-    content: &Content,
-    slot: usize,
-) -> Result<(Warrior, Vec<i16>, Vec<GlobalWrite>), RuleError> {
-    equipment_record_inner(warrior, content, slot, Fit::Remove, Force::Forced)
-}
-
-/// Puts an edited item back on a warrior as the editor does, on a blank item record; the wearing
-/// checks still apply. Returns the warrior, the warnings raised and the party-wide values written.
-pub(crate) fn equipment_record_restored(
-    warrior: &Warrior,
-    content: &Content,
-    slot: usize,
-) -> Result<(Warrior, Vec<i16>, Vec<GlobalWrite>), RuleError> {
-    equipment_record_inner(warrior, content, slot, Fit::Wear, Force::Forced)
-}
-
-/// Removes or wears the item in one slot. A forced change works on a blank item record in place of
-/// the slot's own.
-fn equipment_record_inner(
-    warrior: &Warrior,
-    content: &Content,
-    slot: usize,
-    fit: Fit,
-    force: Force,
-) -> Result<(Warrior, Vec<i16>, Vec<GlobalWrite>), RuleError> {
     let item = warrior
         .inventory()?
         .get(slot)
         .cloned()
         .ok_or("equipment slot missing")?;
-    let inventory_record = if force == Force::Forced {
-        InventoryRecord([0; 22])
-    } else {
-        item
-    };
-    let result = silent_fit(warrior, content, slot, fit, force, &inventory_record)?;
+    let result = silent_fit(warrior, content, slot, fit, Force::Checked, &item)?;
     Ok((result.warrior, result.warnings, result.global_writes))
 }
 

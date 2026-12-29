@@ -200,7 +200,8 @@ const TORCH: i16 = 801;
 ///
 /// Original: buttonchoice
 fn torch(state: &mut Session, content: &Content) -> Result<Vec<Event>, RuleError> {
-    if !crate::story::inventory::use_party_charge(state, content, TORCH)? {
+    let mut events = vec![];
+    if !crate::story::inventory::use_party_charge(state, content, TORCH, &mut events)? {
         return Err(RuleError::Refused { feedback: vec![] });
     }
     state.load_item(content, TORCH)?;
@@ -217,9 +218,9 @@ fn torch(state: &mut Session, content: &Content) -> Result<Vec<Event>, RuleError
     crate::items::load_spell(state, content, spell)?;
     state.globals.attack_count = power;
     let packet = state.globals.spell_info.clone();
-    let mut events = vec![Event::Sound {
+    events.push(Event::Sound {
         resource_id: SpellInfoRecord(&packet).impact_sound()?,
-    }];
+    });
     events.extend(
         crate::story::spell::resolve_outdoors(state, content, &packet, spell, power)?.events,
     );
@@ -316,10 +317,15 @@ pub(crate) fn leave_camp(
 /// Queues a search for secrets after the party's step when search mode is on. Returns whether one
 /// was queued.
 pub(crate) fn automatic_search(state: &mut Session) -> bool {
-    if let Some(control) = state.field_controls.as_mut()
-        && control.searching
-    {
-        control
+    let searching = state
+        .field_controls
+        .as_ref()
+        .is_some_and(|control| control.searching)
+        || crate::combat::party_buffs::search_mode(&state.party_condition).unwrap_or(false);
+    if searching {
+        state
+            .field_controls
+            .get_or_insert_default()
             .pending
             .extend([Step::Time(4), Step::Region(1), Step::Search]);
         true

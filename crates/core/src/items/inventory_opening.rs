@@ -74,16 +74,20 @@ fn initialize_owner(
     Ok(())
 }
 
-/// Scrolls the Items rows by a number of rows. Each step plays the scroll sound, and a step that
-/// cannot move also plays the failure sound; scrolling down from scroll position 30 does nothing.
-/// The scroll arrows redraw without the detail panel.
+/// A scroll arrow moves the Items rows a row at a time while its button stays down: the press
+/// plays the scroll sound once, and the first step that cannot move plays the failure sound and
+/// ends the scrolling. Rows the button keeps moving after the press come `continued`, without the
+/// press's sound. Scrolling down from scroll position 30 does nothing. The scroll arrows redraw
+/// without the detail panel.
+///
+/// Original: items, updateitems
 pub(crate) fn scroll(
     state: &mut Session,
     content: &Content,
     owner: usize,
-    mut position: usize,
-    delta: i16,
+    (mut position, delta): (usize, i16),
     quick_info: bool,
+    continued: bool,
 ) -> Result<Vec<Event>, RuleError> {
     admit(state, owner)?;
     // The scroll arrows redraw rows without the detail panel.
@@ -93,13 +97,16 @@ pub(crate) fn scroll(
     if selected != owner {
         return Err("inventory scroll owner is not selected".into());
     }
+    if delta > 0 && position == 30 {
+        return Ok(vec![]);
+    }
     let count = state.warriors[owner].inventory()?.len();
-    let mut events = vec![];
+    let mut events = if continued {
+        vec![]
+    } else {
+        vec![Event::Sound { resource_id: 141 }]
+    };
     for _ in 0..delta.unsigned_abs() {
-        if delta > 0 && position == 30 {
-            continue;
-        }
-        events.push(Event::Sound { resource_id: 141 });
         if delta > 0 && position + 11 < count {
             position += 1;
             redraw(state, content, owner, position, 10, 10)?;
@@ -108,6 +115,7 @@ pub(crate) fn scroll(
             redraw(state, content, owner, position, 0, 0)?;
         } else {
             events.push(Event::Sound { resource_id: 6000 });
+            break;
         }
     }
     state.globals.inventory_scroll = position as u16;

@@ -14,6 +14,12 @@ use macroquad::prelude::*;
 
 /// The colour of the screen behind the windows.
 const BACKGROUND: Color = Color::new(41. / 255., 42. / 255., 0., 1.);
+/// The spell effect whose target pattern is chosen by its area size alone.
+const SPELL_AREA_EFFECT: i16 = 58;
+/// The capture control's picture while the warrior whose turn it is can capture.
+const CAPTURE_PICT: i16 = 161;
+/// The Psi control's picture while the warrior can cast.
+const PSI_PICT: i16 = 162;
 
 /// Draws the game screen: the map, effects, story picture, squad rows, panels,
 /// combat or exploration controls, and any dialog on top. Returns the controls
@@ -24,15 +30,16 @@ pub fn draw(content: &Content, state: &Session, assets: &Assets, ui: &UiState) -
     map(content, state, assets, ui);
     draw_outdoor_effect(state, assets, ui);
     draw_story_picture(assets, ui);
-    draw_psi_target(content, state, assets, ui);
+    draw_spell(content, state, assets, ui);
     hide_beyond_field(ui);
+    hud::update_controls(state, ui);
     let selected = draw_frame_panels(content, state, assets, ui, &mut controls);
     if state.phase != Phase::SquadSelection {
         if state.phase == Phase::Combat {
             combat_controls_strip(state, assets, ui, selected, &mut controls);
         }
         if state.phase == Phase::Exploration {
-            field_controls_strip(state, assets, selected, &mut controls);
+            field_controls_strip(state, assets, ui, selected, &mut controls);
         }
         draw_story_presentation(content, state, assets, ui, &mut controls);
     }
@@ -75,7 +82,7 @@ fn story_message(state: &Session, assets: &Assets, text: &str, controls: &mut Ve
     }
     controls.clear();
     assets.wrapped_color(
-        &authored_text(text, &state.warriors),
+        &authored_text(text, state),
         layout::MESSAGE_TEXT,
         12,
         crate::assets::line_height(12),
@@ -83,37 +90,77 @@ fn story_message(state: &Session, assets: &Assets, text: &str, controls: &mut Ve
     );
 }
 
-/// The area the pending Psi spell affects, drawn under the previewed map cell.
-/// An area spell takes its area size and a counted spell its power; every
-/// other spell affects a single cell. A rotating spell adds its rotation, as
-/// the cast does. The scan picker shows the spell's icon instead.
-fn draw_psi_target(content: &Content, state: &Session, assets: &Assets, ui: &UiState) {
-    if let (Some((spell, power)), Some(point), Some((vx, vy))) = (
-        ui.psi.pending,
-        ui.psi.preview,
-        crate::combat_controls::origin(state, ui),
-    ) && let Some(mission) = state.land(content)
-        && let Some(tables) = mission.combat.as_ref()
-        && let Ok(packet) = centurions_core::combat::spells::load_packet(&tables.attacks, spell)
-    {
-        let shape = match packet[1] {
-            3 => i16::from(packet[31]),
-            4 => power,
-            _ => 1,
-        } + if packet[7] != 0 {
-            i16::from(ui.psi.rotation)
-        } else {
-            0
-        };
-        assets.target_pattern(
-            shape,
-            vec2(
-                layout::MAP.x + f32::from(point.0 - 3 - vx) * 32. - 2.,
-                layout::MAP.y + f32::from(point.1 - 3 - vy) * 32. - 2.,
-            ),
-            ui.field_window(),
-        );
+/// While a spell, scan or firearm is being aimed: the line from the acting warrior's cell centre
+/// to the centre of the cell under the pointer, and over the seven cells around that cell the
+/// pattern of the cells the spell affects, both inverting what lies under them. A spell whose
+/// mode chooses its own cells, or one with no reach, shows neither.
+///
+/// Original: drawspell, showspellinfo
+fn draw_spell(content: &Content, state: &Session, assets: &Assets, ui: &UiState) {
+    let Some(combat) = state.combat.as_ref().filter(|combat| combat.in_spell != 0) else {
+        return;
+    };
+    if !crate::targeting::active(state, ui) || combat.spell_info.len() < 58 {
+        return;
     }
+    let packet = &combat.spell_info;
+    let record = centurions_content::records::SpellInfoRecord(packet);
+    let mode = record.target_type();
+    let choice = ui
+        .psi
+        .choice
+        .filter(|_| ui.inspection == Some(Inspection::PsiTargets));
+    let reach =
+        centurions_core::combat::targeting::readout::range_readout(state, content, choice, (0, 0))
+            .map_or(0, |readout| readout.maximum);
+    let (Some(actor), Some((vx, vy))) = (
+        crate::acting::active_warrior(state),
+        crate::combat_controls::origin(state, ui),
+    ) else {
+        return;
+    };
+    if mode == 5 || reach == 0 {
+        return;
+    }
+    let Some(&(x, y)) = combat.squad.pos.get(actor as usize) else {
+        return;
+    };
+    let cell = ui.targeting.cursor;
+    let area = i16::from(record.area_size());
+    let pattern = if record.can_rotate() && ui.psi.rotation != 0 {
+        area + i16::from(ui.psi.rotation)
+    } else if record.effect().ok() == Some(SPELL_AREA_EFFECT) {
+        area + 14
+    } else {
+        match mode {
+            3 => area,
+            4 => state.globals.attack_count,
+            6 => 214,
+            7 => 215,
+            9 => 212,
+            10 => 211,
+            11 => 213,
+            _ => 1,
+        }
+    };
+    assets.target_pattern(
+        pattern,
+        vec2(
+            layout::MAP.x + f32::from(cell.0) * 32. - 98.,
+            layout::MAP.y + f32::from(cell.1) * 32. - 98.,
+        ),
+        ui.field_window(),
+    );
+    // The window's pen is mainscreeninit's two-pixel square, which hangs below and right of
+    // the drawn point.
+    let centre = |(column, row): (i16, i16)| {
+        vec2(
+            layout::MAP.x + f32::from(column) * 32. + 17.,
+            layout::MAP.y + f32::from(row) * 32. + 17.,
+        )
+    };
+    let (from, to) = (centre((x - vx, y - vy)), centre(cell));
+    assets.inverted(|| draw_line(from.x, from.y, to.x, to.y, 2., WHITE));
 }
 
 /// The panels around the map, the roster, clock and information panes, and
@@ -138,7 +185,7 @@ fn draw_frame_panels(
     assets.panel(if outdoor_idle { 222 } else { 220 }, layout::MESSAGE);
     if outdoor_idle && let Some(warrior) = state.warriors.get(ui.selected) {
         let points = warrior.record().upgrade_points();
-        assets.text(&points.to_string(), 215., 528., 14, YELLOW);
+        assets.text(&points.to_string(), 215., 528., 14, layout::RED_COLOR);
     }
     if state.phase == Phase::Combat {
         assets.panel(153, Rect::new(468., 449., 332., 89.));
@@ -155,7 +202,6 @@ fn draw_frame_panels(
     if state.phase == Phase::Exploration {
         hud::party_effects(state, assets);
     }
-    hud::information(state, assets, selected);
     let mission_ready = state.phase != Phase::SquadSelection;
     let (items_rect, conditions_rect) = if state.phase == Phase::Combat {
         (layout::COMBAT_ITEMS, layout::COMBAT_CONDITIONS)
@@ -216,26 +262,19 @@ fn combat_controls_strip(
     selected: usize,
     controls: &mut Vec<Control>,
 ) {
-    let capture = crate::input::available(state, selected, &Action::Command(Command::BeginCapture));
+    let strip = ui.strip.get();
     assets.panel(
-        if capture {
-            161
+        if strip.capture.is_some() {
+            CAPTURE_PICT
         } else {
             layout::DISABLED_CONTROL_PICT
         },
         assets.main_controls[&control::REPAIR],
     );
-    if capture {
-        hud::capture_skills(state, assets, selected);
+    if let Some(member) = strip.capture {
+        hud::capture_skills(state, assets, member);
     }
-    if !crate::input::available(state, selected, &Action::Open(Inspection::Psi))
-        || !crate::input::psi_ready(state, selected)
-    {
-        assets.panel(
-            layout::DISABLED_CONTROL_PICT,
-            assets.main_controls[&control::SCAN],
-        );
-    }
+    psi_control(assets, strip);
     let mut buttons = crate::combat_controls::buttons(state, selected);
     for button in &mut buttons {
         match button.action {
@@ -275,11 +314,27 @@ fn combat_controls_strip(
     }
 }
 
+/// The Psi control: its own picture, or the greyed control while the warrior cannot cast or a
+/// spell is being aimed.
+///
+/// Original: updatecontrols
+fn psi_control(assets: &Assets, strip: super::ControlStrip) {
+    assets.panel(
+        if strip.psi_greyed {
+            layout::DISABLED_CONTROL_PICT
+        } else {
+            PSI_PICT
+        },
+        assets.main_controls[&control::SCAN],
+    );
+}
+
 /// The outdoor control strip: the context button (clinic, shop or crate)
 /// and the field buttons, greyed when unavailable.
 fn field_controls_strip(
     state: &Session,
     assets: &Assets,
+    ui: &UiState,
     selected: usize,
     controls: &mut Vec<Control>,
 ) {
@@ -299,7 +354,9 @@ fn field_controls_strip(
     for (id, action) in crate::input::field_buttons(state) {
         let rect = assets.main_controls[&id];
         let enabled = crate::input::available(state, selected, &action);
-        if !enabled || (id == control::SCAN && !crate::input::psi_ready(state, selected)) {
+        if id == control::SCAN {
+            psi_control(assets, ui.strip.get());
+        } else if !enabled {
             assets.panel(layout::DISABLED_CONTROL_PICT, rect);
         }
         controls.push(Control {
@@ -341,7 +398,7 @@ fn draw_story_presentation(
             controls.clear();
             if let Some((_, text)) = pages.first() {
                 assets.wrapped_color(
-                    &authored_text(text, &state.warriors),
+                    &authored_text(text, state),
                     layout::MESSAGE_TEXT,
                     12,
                     crate::assets::line_height(12),
@@ -380,12 +437,14 @@ fn draw_story_presentation(
             );
             false
         }
-        Presentation::Menu { text, labels, .. } => {
+        Presentation::Menu { id, text, labels } => {
             crate::story_dialogs::menu(
                 state,
                 assets,
+                ui,
                 placement,
-                &authored_text(text, &state.warriors),
+                *id,
+                &authored_text(text, state),
                 labels,
                 controls,
             );
@@ -433,7 +492,7 @@ fn draw_story_presentation(
                 state,
                 assets,
                 ui,
-                &authored_text(text, &state.warriors),
+                &authored_text(text, state),
                 controls,
             );
             false
@@ -484,6 +543,7 @@ fn draw_overlay(
             state,
             assets,
             ui.preferences.enabled(crate::preferences::pref::APPEND_MOS),
+            ui.held_pointer,
             controls,
         );
         return true;
@@ -508,6 +568,7 @@ fn draw_overlay(
             crate::placement::Placement::new(ui.large_field()),
             *member,
             *percent,
+            ui.preferences.enabled(crate::preferences::pref::APPEND_MOS),
             controls,
         );
         if ui.inspection.is_none() {
@@ -542,6 +603,7 @@ fn draw_overlay(
                 state,
                 assets,
                 ui.preferences.enabled(crate::preferences::pref::APPEND_MOS),
+                ui.held_pointer,
                 controls,
             );
             return true;

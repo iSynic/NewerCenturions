@@ -30,42 +30,58 @@ pub fn query_party_item(warriors: &[Warrior], id: i16) -> Result<Option<PartyIte
 }
 
 /// Uses one charge of an item from the first warrior who carries it, lightening his load by the
-/// charge's weight and removing the item when its last charge goes and it is discarded when empty;
-/// the item is left loaded. Returns false when no one carries it or the first one found is spent.
+/// charge's weight. When its last charge goes and it is discarded when empty the item is dropped
+/// with sound 655, as any dropped item is; a worn one is taken off first and stays when it cannot
+/// come off. The item is left loaded. Returns false when no one carries it or the first one found
+/// is spent.
 ///
 /// Original: checkforitem
 pub(crate) fn use_party_charge(
     state: &mut crate::Session,
     content: &Content,
     id: i16,
+    events: &mut Vec<Event>,
 ) -> Result<bool, RuleError> {
-    for warrior in &mut state.warriors {
-        for (slot, item) in warrior.inventory()?.iter().enumerate() {
-            if item.id() != id {
-                continue;
-            }
-            let quantity = item.charge()?;
-            if quantity <= 0 {
-                return Ok(false);
-            }
-            let definition = content
-                .items
-                .get(id.unsigned_abs() as usize)
-                .ok_or_else(|| RuleError::Invalid("used item definition unavailable".into()))?;
-            let weight = ItemDefinition(definition).charge_weight()?;
-            let carried = warrior.record().load()?.wrapping_sub(weight);
-            warrior.record_mut().set_load(carried);
-            warrior
-                .record_mut()
-                .set_inventory_quantity(slot, quantity - 1);
-            if quantity == 1 && ItemDefinition(definition).discarded_when_empty()? != 0 {
-                items::remove_inventory_slot(warrior, slot)?;
-            }
-            state.load_item(content, id)?;
-            return Ok(true);
-        }
+    let Some(PartyItem { warrior, slot }) = query_party_item(&state.warriors, id)? else {
+        return Ok(false);
+    };
+    let quantity = state.warriors[warrior]
+        .record()
+        .inventory_slot(slot)
+        .charge()?;
+    if quantity <= 0 {
+        return Ok(false);
     }
-    Ok(false)
+    state.load_item(content, id)?;
+    let definition = content
+        .items
+        .get(id.unsigned_abs() as usize)
+        .ok_or_else(|| RuleError::Invalid("used item definition unavailable".into()))?;
+    let weight = ItemDefinition(definition).charge_weight()?;
+    let discarded = ItemDefinition(definition).discarded_when_empty()? != 0;
+    let carrier = &mut state.warriors[warrior];
+    carrier
+        .record_mut()
+        .set_inventory_quantity(slot, quantity - 1);
+    if weight != 0 {
+        let carried = carrier.record().load()?.wrapping_sub(weight);
+        carrier.record_mut().set_load(carried);
+    }
+    if quantity == 1 && discarded {
+        events.push(Event::Sound { resource_id: 655 });
+        let map = state.land(content).ok_or("item map missing")?;
+        let (loaded, globals) = crate::equipment::drop_loaded(
+            &mut state.warriors[warrior],
+            slot,
+            id,
+            content,
+            map,
+            events,
+        )?;
+        state.apply_equipment_globals(&globals)?;
+        state.load_item(content, loaded)?;
+    }
+    Ok(true)
 }
 
 /// Whether the party's carrying of an item meets an item prerequisite: required absent, required

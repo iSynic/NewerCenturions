@@ -1,8 +1,8 @@
 //! Ending a script and returning to whoever ran it.
 use crate::{Event, RuleError, ScriptState, Session, combat};
+use centurions_content::Content;
 use centurions_content::mission::OpeningMission;
 use centurions_content::records::{EventHeaderTableMut, StoryRecord, StoryRecordMut};
-use centurions_content::{Content, Warrior};
 
 /// Who ran the script, worked out from the session.
 #[derive(Clone, Copy)]
@@ -211,15 +211,15 @@ pub(super) fn finish_script(
     }])
 }
 
-/// The text of a dialogue with its name tokens filled in from the squad.
+/// The text of a dialogue as it is shown, with its name tokens filled in.
 ///
 /// Original: textbox
 pub(crate) fn dialogue(
     map: &OpeningMission,
-    warriors: &[Warrior],
+    state: &mut Session,
     id: i16,
 ) -> Result<String, RuleError> {
-    crate::story::text::substitute_names(&map.dialogue(id)?, warriors)
+    crate::story::text::fill_names(state, &map.dialogue(id)?)
 }
 
 /// Every suspended script shares the dispatch stamp loaddoor2 writes. Turn and

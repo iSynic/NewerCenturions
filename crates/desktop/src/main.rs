@@ -39,6 +39,7 @@ mod preference_icon;
 mod preferences;
 mod presentation;
 mod save_files;
+mod save_slots;
 mod scan_picker;
 mod startup;
 mod status_popup;
@@ -47,6 +48,7 @@ mod targeting;
 mod window;
 use startup::{audit, config};
 mod view_actions;
+mod weapon_menu;
 
 use centurions_core::Command;
 use macroquad::prelude::*;
@@ -84,6 +86,7 @@ async fn main() {
     let mut sync_error = false;
     let mut render_context: Option<((Option<String>, u8), centurions_content::Content)> = None;
     let mut farewell: Option<farewell::Farewell> = None;
+    let mut games = file_dialog::Games::new(&saves);
     loop {
         if !activity.poll() && capture.is_none() {
             ui.movement.reset();
@@ -158,10 +161,15 @@ async fn main() {
             {
                 ui.effects.pop_front();
             }
-            frame::advance_playback(&mut ui, audio.as_ref().ok());
+            frame::advance_playback(
+                &mut ui,
+                application.help.page.is_some(),
+                audio.as_ref().ok(),
+            );
+            combat_controls::follow(state, &mut ui);
             let before = (cfg!(debug_assertions) || audit_log.is_some()).then(|| state.clone());
             application.reopen_note(state, content);
-            if let Err(error) = application.sync(state, capture.is_none()) {
+            if let Err(error) = application.sync(state, capture.is_none(), ui.feedback.waiting()) {
                 if !sync_error {
                     ui.error(error.to_string());
                 }
@@ -172,6 +180,11 @@ async fn main() {
             if capture.is_none()
                 && let Ok(audio) = &audio
             {
+                if let Some(resource_id) = application.take_startup_sound()
+                    && application.audio.sound
+                {
+                    audio.play(&[centurions_core::Event::Sound { resource_id }]);
+                }
                 audio.set_volumes(application.audio.volume, application.audio.music_volume);
                 audio.tick_sounds(get_time());
                 let playlist = application.audio.playlist;
@@ -198,14 +211,21 @@ async fn main() {
             {
                 status_popup::scroll(state, assets, &mut ui);
             }
-            // A playing combat command shows its pre-command copy until each step plays.
-            let shown = ui
-                .playback
-                .as_ref()
-                .map_or(&*state, |playback| &playback.session);
+            ui.pointer = pointer;
             ui.held_pointer = pointer.filter(|_| is_mouse_button_down(MouseButton::Left));
+            collection::sync(state, &mut ui);
+            // A playing combat command shows its pre-command copy until each step plays, and a
+            // new stage's name flashes over the screen as it was before the land changed.
+            ui.settle_stage_backdrop();
+            let shown = ui.shown(state);
             let controls = application.draw(content, shown, assets, &ui);
-            combat_controls::draw_peek_cursor(shown, assets, &ui, pointer);
+            games.draw(assets);
+            let map_unobstructed = application.screen == application::Screen::Game
+                && !application.blocks_game()
+                && !games.is_open()
+                && !ui.feedback.waiting()
+                && !status_popup::active(&ui);
+            combat_controls::draw_peek_cursor(shown, assets, &ui, pointer, map_unobstructed);
             ui.movement.repeat_seconds = (application.speed as f64 * 5. - 5.) / 60.;
             let script_pause = {
                 ui.prepare_capture_prompt(state);
@@ -234,7 +254,27 @@ async fn main() {
             {
                 ui.error(error);
             }
-            let mut action = if script_pause && feedback_blocked && ui.feedback.queue.is_empty() {
+            let choosing = games.is_open();
+            let mut action = if choosing {
+                if !feedback_blocked
+                    && !display_shortcut
+                    && games.input(
+                        pointer,
+                        state,
+                        content,
+                        assets,
+                        &mut saves,
+                        &mut application,
+                        &mut ui,
+                        audio.as_ref().ok(),
+                    )
+                {
+                    enemy_error = false;
+                    sync_error = false;
+                    next_enemy = get_time() + 0.45;
+                }
+                None
+            } else if script_pause && feedback_blocked && ui.feedback.queue.is_empty() {
                 Some(Action::Command(Command::Continue))
             } else if status_popup::active(&ui)
                 && !feedback_blocked
@@ -245,8 +285,9 @@ async fn main() {
             } else if capture.is_none()
                 && !display_shortcut
                 && !feedback_blocked
-                && ui.playback.is_none()
-                && !state.combat.as_ref().is_some_and(|c| c.selection_pending)
+                && (application.help.page.is_some()
+                    || (ui.playback.is_none()
+                        && !state.combat.as_ref().is_some_and(|c| c.selection_pending)))
             {
                 application.input(state, assets, &controls, pointer)
             } else {
@@ -257,7 +298,7 @@ async fn main() {
                 || was_blocked
                 || application.blocks_game()
                 || ui.playback.is_some();
-            blocked |= status_popup::active(&ui);
+            blocked |= status_popup::active(&ui) || choosing;
             if !blocked
                 && capture.is_none()
                 && ui.inspection.is_none()
@@ -338,6 +379,21 @@ async fn main() {
                 }
             };
             action = frame::protect_drop(action, &application);
+            if let Some(pending) = ui.take_due_file(get_time())
+                && frame::resume_file_action(
+                    pending,
+                    state,
+                    content,
+                    &mut saves,
+                    &mut application,
+                    &mut ui,
+                    audio.as_ref().ok(),
+                )
+            {
+                enemy_error = false;
+                sync_error = false;
+                next_enemy = get_time() + 0.45;
+            }
             if let Some(action) = action {
                 let label = frame::action_label(&action);
                 match action {
@@ -357,7 +413,7 @@ async fn main() {
                             get_time() + (application.speed.saturating_sub(1) * 5) as f64 / 60.;
                     }
                     action @ (Action::Save | Action::FastSave | Action::Load) => {
-                        if frame::perform_file_action(
+                        if games.begin(
                             action,
                             state,
                             content,

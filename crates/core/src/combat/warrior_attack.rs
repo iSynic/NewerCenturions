@@ -23,7 +23,7 @@ pub(crate) struct PreparedMeleeWeapon<'a> {
 ///
 /// Original: attack
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn attack(
+fn attack_with_bare_hand_bonus(
     warriors: &mut [Warrior],
     actor: usize,
     target: usize,
@@ -33,6 +33,7 @@ pub(crate) fn attack(
     items: &[Vec<u8>],
     difficulty: i16,
     random: &mut RandomState,
+    bare_hand_bonus: i16,
 ) -> Result<(AttackResult, Vec<u8>, usize), RuleError> {
     let attacker = warriors
         .get(actor)
@@ -69,7 +70,7 @@ pub(crate) fn attack(
             armed: true,
         }),
         &attacker.bytes,
-        0,
+        bare_hand_bonus,
         difficulty,
         random,
     )
@@ -237,16 +238,39 @@ pub fn warrior_melee(
     info: &[u8],
     buffs: &[u8],
 ) -> Result<WarriorMelee, RuleError> {
+    warrior_melee_with_bare_hand_bonus(
+        combat, warriors, random, attacker, target, items, attacks, info, buffs, 0,
+    )
+}
+
+/// As `warrior_melee`, passing the loaded character work record's bare-hand bonus for bare-handed
+/// strikes and automatic type-9 weapon checks.
+///
+/// Original: attack
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn warrior_melee_with_bare_hand_bonus(
+    combat: &mut Combat,
+    warriors: &mut [Warrior],
+    random: &mut RandomState,
+    attacker: i16,
+    target: i16,
+    items: &[Vec<u8>],
+    attacks: &[u8],
+    info: &[u8],
+    buffs: &[u8],
+    bare_hand_bonus: i16,
+) -> Result<WarriorMelee, RuleError> {
     let actor = usize::try_from(attacker).map_err(|_| "melee actor outside party")?;
     let current_turn = combat.active_body() == Some(attacker);
     let warrior = warriors.get_mut(actor).ok_or("melee actor outside party")?;
     let weapon = weapon(&warrior.bytes, items)?;
     let under_limit = warrior.record().attacks_used()? < warrior.record().attack_limit()?;
-    let (base, rolls_condition) = match spell_weapon(
+    let (base, rolls_condition) = match spell_weapon_with_bare_hand_bonus(
         warrior,
         weapon.filter(|_| under_limit),
         attacks,
         current_turn,
+        bare_hand_bonus,
     )? {
         None => (attack::spell_info(attacks)?, true),
         Some(SpellWeapon::Strike {
@@ -265,7 +289,7 @@ pub fn warrior_melee(
             .records
             .get_mut((target - 10) as usize)
             .ok_or("melee target outside the enemies")?;
-        let (result, packet, reflected) = attack::warrior_attack_with_base(
+        let (result, packet, reflected) = attack::warrior_attack_with_bare_hand_bonus(
             &mut warriors[actor],
             monster,
             random,
@@ -274,10 +298,11 @@ pub fn warrior_melee(
             info,
             combat.difficulty,
             weapon,
+            bare_hand_bonus,
         )?;
         (result, packet, if reflected { attacker } else { target })
     } else {
-        let (result, packet, actual) = self::attack(
+        let (result, packet, actual) = self::attack_with_bare_hand_bonus(
             warriors,
             actor,
             usize::try_from(target).map_err(|_| "melee target outside party")?,
@@ -287,6 +312,7 @@ pub fn warrior_melee(
             items,
             combat.difficulty,
             random,
+            bare_hand_bonus,
         )?;
         (result, packet, actual as i16)
     };
@@ -332,15 +358,17 @@ pub(crate) enum SpellWeapon {
 }
 
 /// A type-9 spell weapon never strikes for a warrior under player control. A warrior
-/// on automatic whose bare-hand damage is below 8 returns to fists and strikes
-/// without the weapon-condition roll; otherwise the attack ends.
+/// on automatic whose bare-hand damage plus the loaded character work record's bare-hand
+/// bonus is below 8 returns to fists and strikes without the weapon-condition roll;
+/// otherwise the attack ends.
 ///
 /// Original: attack, toweap
-pub(crate) fn spell_weapon(
+fn spell_weapon_with_bare_hand_bonus(
     warrior: &mut Warrior,
     weapon: Option<&[u8]>,
     attacks: &[u8],
     current_turn: bool,
+    bare_hand_bonus: i16,
 ) -> Result<Option<SpellWeapon>, RuleError> {
     let Some(definition) = weapon.map(ItemDefinition) else {
         return Ok(None);
@@ -362,8 +390,12 @@ pub(crate) fn spell_weapon(
             warned: current_turn,
         }));
     }
-    // Without the panel's character, the bare-hand bonus is not added.
-    if warrior.record().bare_hand_damage()? >= 8 {
+    if warrior
+        .record()
+        .bare_hand_damage()?
+        .wrapping_add(bare_hand_bonus)
+        >= 8
+    {
         return Ok(Some(SpellWeapon::Halt {
             packet,
             warned: false,

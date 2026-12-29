@@ -21,8 +21,6 @@ pub const ROW_X: f32 = 488.;
 pub const ROW_Y: f32 = 20.;
 /// The height of each squad row.
 pub const ROW_HEIGHT: f32 = 50.;
-/// The information box under the squad rows, where its lines are printed.
-pub const INFORMATION: Rect = Rect::new(488., 324., 308., 104.);
 /// The rectangle the information box's picture (PICT 224) is drawn into.
 pub const INFORMATION_PICTURE: Rect = Rect::new(480., 320., 320., 108.);
 /// The strip picture (PICT 206) the 800 by 600 window draws under the field and along the
@@ -39,7 +37,7 @@ pub const COMBAT_CONDITIONS: Rect = Rect::new(154., 480., 72., 16.);
 /// The Continue button inside the message box.
 pub const CONTINUE: Rect = Rect::new(330., 558., 126., 25.);
 /// Wrapped message text inside the message box.
-pub const MESSAGE_TEXT: Rect = Rect::new(12., 467., 444., 82.);
+pub const MESSAGE_TEXT: Rect = Rect::new(10., 458., 447., 120.);
 /// The centred 640 x 480 dialog and splash frame.
 pub const DIALOG_FRAME: Rect = Rect::new(80., 80., 640., 460.);
 /// PICT 147, the ticked box a chosen option shows.

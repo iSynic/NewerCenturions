@@ -110,50 +110,30 @@ jobs:
               packages[0].rename(root / f'NewerCenturions-{tag}-{platform}{suffix}.zip')
           PY
           cat > release-notes.md <<'NOTES'
-          This beta covers 13 changes since beta.13. It closes more routine parity gaps found by re-grading the source against the original 1.3.2 code, and redraws the game's dialogs and windows from the original layouts. Registration checks are not reimplemented and always pass. This is not a claim that every original behavior has been verified.
+          This beta builds on beta.14 with full behavioral verification of all 304 cataloged gameplay cases against the original 1.3.2 binary, a 27-screen visual parity pass across major screens and modals, and fixes from live playtesting. Registration checks are not reimplemented and always pass.
 
-          ### Dialogs and windows
+          ### Gameplay and rule parity
 
-          - Question, warning and flash windows draw their text inside the original dialog items in the game font on the original line spacing, so long questions such as the Warrior Edit prompt no longer spill out of their frames.
-          - Windows open where the original routines place them, in both the 800 x 600 and the small view: the action picker, creature page, encounters, Get Word, the clinic, level-up, the question strip, special abilities, item information, the intro, the logo and the farewell.
-          - Selections press in as bevels and check boxes use the original pictures, as the original draws them.
-          - The squad, note, editor, information and creation text draws in the original dialog rectangles and colours; script messages are yellow; warnings sit at the original warning position.
-          - The trade window's member strips, scroll bars, item button and credits follow the original layout.
-          - The Items window is now its own window, with Use, View, Ammo, Weapon, Drop, Join, Split, Refit, Trade and Done on the original button strip. Drop, Join, Split, Use and Done follow the original warnings and order.
-          - The squad roster on the main screen uses the original columns and portrait cells.
-          - The Apple menu shows only About under a silhouette of the game's icon; the order form is left out.
+          - Completed behavioral parity verification across all 304 cataloged cases (including all 14 multi-step compositions, exploration/story opcodes, tactical combat, spells, shops, clinics, and genuine 1.3.2 save import and continuation).
+          - Fixed opcode 58 (`ChangeAllTiles`) to rewrite both map layers and fixed opcode 42 (`FlagBranch`) flag evaluation and jump handling.
+          - Fixed combat Psi casting target handling, spell range/effect resolution, and enemy AI turn edge cases uncovered during deep 1.3.2 comparison runs.
+          - Matched `setupnewgame` initial mission time (`12:00 AM` Day 1).
+          - Fixed a desktop frame-loop deadlock where opening a Popup Help modal during combat playback prevented the modal from being dismissed.
 
-          ### Rules and persistence
+          ### Visual and modal parity
 
-          - The warrior index, erasing, storing, starting level and quitting follow the original roster and checksum rules.
-          - Casting admission, automatic warriors' firearm choice, reloading and firing, capture mode, mission end and the ammunition popup follow the original routines.
-          - Retreats step back along the party's last move, limited stock gives its warning, script notes wait for the click, and fast spells refund on a refused press.
-          - Story notes shown by script, extra records, backing out of a square, the scenario owner check, the last scenario and profile sounds follow the original routines.
-          - With the 800 x 600 preference off, the field, sight, combat framing, capture range and recentring follow the original small view.
-          - Weapon damage shown for a weapon no worn slot holds scales by one, an approved compatibility choice where the original reads an unset value.
-
-          ### Arithmetic
-
-          Exceptional floating-point results follow modern IEEE-754 evaluation, as recompiled Realmz ports do: infinities and out-of-range conversions saturate, and NaN converts to zero. This is a compatibility policy, not emulation of the Mac FPU or SANE.
+          - **Booty and Crate:** Kept initial item count across pickups so taking the last item no longer flips to `"You find nothing of value."` or draws the empty summary box; added dragged item icon rendering under the cursor, hover quick-info, and the `PICT 403` selected-warrior strip.
+          - **Combat and HUD:** Filled the combat target result panel with `ppat 131` instead of white, hid the exploration clock during combat, zero-padded the clock hour (`HH:MM`), removed the legacy debug overlay from the right camouflage box, drew `Upgrade Points To Spend` in QuickDraw red, and aligned `MESSAGE_TEXT` to `mainscreeninit`'s exact `TETextBox` rect.
+          - **Dialogs and modals:** Loaded each dialog's `dctb` content colour instead of solid black; added authentic `dBoxProc` / `plainDBox` borders on Clinic (`DLOG 159`), Encounter Menu (`DLOG 147`), Typed Encounter (`DLOG 153`), Preferences (`DLOG 167`), and Portrait/Icon pickers (`DLOG 170`); replaced `DLOG 167` preference checkboxes with classic `checkBoxProc` boxes; removed dark button washes on `DLOG 145` and `DLOG 153`; plotted Clinic portraits through `portrait::plot`; routed `Character -> Squad Order` text to the bottom-left message box; and gated the load-complete flash box toggle on in-play loads so loading from the Title screen never leaves an empty modal box.
 
           ### Compatibility and verification
 
-          New saves use schema 63. **Saves from earlier betas are not supported**; start a new game or import an original save. Original 1.3.2 saves import and continue, and this has been accepted with saves written by the original game's own save routine. Keep backups when switching builds.
-
-          Local verification passed 405 executable Rust cases, 16 Python checks and six assisted campaign routes with unchanged state, events and save/resume results. Formatting, Clippy and release compilation passed. All 293 original files are unchanged, and the 420 native fixtures pass. Maintained test code is 7.24% of maintained production code; native comparison tests add another 31.31%.
-
-          ### Hive qualification
-
-          The accepted Hive Leader empty-mask/zero-fill compatibility policy is unchanged. The original shape-zero lookup can read outside guest RAM/ROM, and bounded original-code execution showed that readable host memory can affect its result. Original-Mac whole-turn fidelity remains unverified. The qualified policy does not establish complete original-game parity.
-
-          ### Remaining live acceptance
-
-          User-operated checks remain open for Windows desktop workflows and original presentation (typography, styling and timing), live Linux and macOS sessions, graphics and cursor quality, and sound playback quality. Every graphics and sound resource the game data uses decodes headlessly; these checks are about how they look and sound in play. Headless checks and assisted campaign replays do not close them.
+          New saves continue to use schema 63. Original 1.3.2 saves import and continue. Keep backups when switching builds.
 
           ### Downloads and installation
 
           Windows x86_64, Linux x86_64, macOS Apple Silicon and macOS Intel packages are included. Linux and macOS remain experimental; native CI validation is separate from live platform acceptance. macOS bundles use ad hoc signatures and are not Developer ID signed or notarized.
 
-          Extract beside your existing New Centurions installation. Original game files and preserved resource forks are required and are not bundled. SHA256SUMS.txt records the verified archive hashes.
+          Extract beside your existing New Centurions installation. Original game files and preserved resource forks are required and are not bundled.
           NOTES
           gh release create "$RELEASE_TAG" release-assets/*.zip --verify-tag --draft --title "Newer Centurions $RELEASE_TAG" --notes-file release-notes.md

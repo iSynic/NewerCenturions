@@ -317,6 +317,20 @@ impl Audio {
         }
     }
 
+    /// Silences every sound channel and clears any queued sounds and ambient cycle, leaving music
+    /// alone.
+    ///
+    /// Original: quiet
+    pub fn quiet_all(&self) {
+        for (sound, _) in self.sounds.values() {
+            stop_sound(sound);
+        }
+        self.pending_sounds.borrow_mut().clear();
+        let mut ambient = self.ambient.borrow_mut();
+        ambient.playing_until = 0.;
+        ambient.queue.clear();
+    }
+
     /// Drops the sounds still waiting.
     pub fn clear_pending(&self) {
         self.pending_sounds.borrow_mut().clear();

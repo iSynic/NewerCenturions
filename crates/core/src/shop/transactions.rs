@@ -5,18 +5,21 @@ use crate::{Event, Presentation, RuleError, Session, equipment};
 use centurions_content::Content;
 use centurions_content::records::{ItemDefinition, SHOP_SLOTS};
 
-/// Buys the stock item in a slot for a warrior. Refused when the shop's allowance is used up, the
-/// warrior's pack or load is full, or the party cannot pay; ammunition goes into the party's
-/// reserve. A limited shop counts the purchase against its allowance.
+/// Buys the stock item in a slot for a warrior. Refused when a shop of enhanced items has no
+/// allowance left, the warrior's pack or load is full, or the party cannot pay; ammunition goes
+/// into the party's reserve. A limited shop counts the purchase against its allowance. Nothing is
+/// bought while a second owner's pack shows in place of the stock.
+///
+/// Original: moveicon
 pub(crate) fn buy(
     state: &mut Session,
     content: &Content,
     warrior: usize,
     slot: usize,
 ) -> Result<Vec<Event>, RuleError> {
-    active(state)?;
+    stock_shown(state)?;
     let access = state.shop_access.as_ref().unwrap();
-    if access.enhancement != 0 && access.remaining == 0 {
+    if access.enhancement != 0 && state.globals.limited_stock == 0 {
         return Err(refused(159));
     }
     let shop = current_shop(state)?;
@@ -107,6 +110,7 @@ pub(crate) fn buy(
         state.globals.limited_stock = state.globals.limited_stock.wrapping_sub(1);
     }
     state.globals.the_shop.buy_one(slot)?;
+    state.globals.character_bare_hand_bonus = state.warriors[warrior].record().bare_hand_bonus()?;
     Ok(events)
 }
 
@@ -127,17 +131,31 @@ pub(super) fn calculate_movement(
     crate::combat::calculate_movement(record, movement)
 }
 
-/// Sells an item a warrior carries to the shop and pays the party its price. A shop of enhanced or
-/// limited stock does not buy.
+/// The shop being visited, with its stock showing on the right; refused while a second owner's
+/// pack shows there instead.
+fn stock_shown(state: &Session) -> Result<(), RuleError> {
+    active(state)?;
+    if state.globals.second_owner.is_some() {
+        return Err(RuleError::Refused { feedback: vec![] });
+    }
+    Ok(())
+}
+
+/// Sells an item a warrior carries to the shop and pays the party its price. Nothing leaves the
+/// buyer's list, with warning 158, while the shop stocks enhanced items or a limited number of
+/// items may still be taken. Nothing is sold while a second owner's pack shows in place of the
+/// stock.
+///
+/// Original: moveicon
 pub(crate) fn sell(
     state: &mut Session,
     content: &Content,
     warrior: usize,
     slot: usize,
 ) -> Result<Vec<Event>, RuleError> {
-    active(state)?;
+    stock_shown(state)?;
     let access = state.shop_access.as_ref().unwrap();
-    if access.enhancement != 0 || access.remaining != 0 {
+    if access.enhancement != 0 || state.globals.limited_stock != 0 {
         return Err(refused(158));
     }
     let item = state
@@ -154,6 +172,7 @@ pub(crate) fn sell(
     state.apply_equipment_globals(&globals)?;
     state.globals.the_shop.accept_sale(item.id())?;
     state.party_currency = state.party_currency.wrapping_add(cost);
+    state.globals.character_bare_hand_bonus = state.warriors[warrior].record().bare_hand_bonus()?;
     Ok(vec![Event::Sound { resource_id: 83 }])
 }
 

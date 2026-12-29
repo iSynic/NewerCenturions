@@ -41,41 +41,19 @@ impl Application {
                     events.push(Event::Sound { resource_id: 205 });
                 } else if matches!(item, 2 | 3) {
                     if self.combat_information {
-                        let c = state.combat.as_ref().ok_or("combat information missing")?;
-                        let count = c.roster.records.len();
-                        let index = view.index.saturating_sub(10);
-                        let next = if item == 2 {
-                            index.saturating_sub(1)
-                        } else {
-                            (index + 1).min(count.saturating_sub(1))
-                        };
-                        return self
-                            .handle(
-                                ApplicationAction::CombatInformation(next as i16 + 10),
-                                state,
-                                content,
-                            )
-                            .map(|(next, events)| HandleOutcome::Return(next, events));
+                        // A body's page steps through the Archives from an entry the battle
+                        // leaves behind, which is not recovered.
+                        return Err(centurions_core::RuleError::Unsupported {
+                            action: "creature page",
+                            dependency: "battle page previous and next starting entry",
+                        });
                     }
-                    let entries: Vec<_> = if view.ally {
-                        (0..state.held_over).collect()
-                    } else {
-                        self.archives.iter().map(|(id, _)| *id).collect()
-                    };
-                    let current = entries
-                        .iter()
-                        .position(|id| *id == view.index)
-                        .ok_or("creature selection unavailable")?;
-                    let next = if item == 2 {
-                        current.saturating_sub(1)
-                    } else {
-                        (current + 1).min(entries.len().saturating_sub(1))
-                    };
+                    let entry = archive_step(&self.archives, view, item == 3)?;
                     let icon_start = view.icon_next.get();
                     events = apply(
                         Command::ViewCreature {
-                            index: entries[next],
-                            ally: view.ally,
+                            index: entry,
+                            ally: false,
                         },
                         state,
                         content,
@@ -110,6 +88,8 @@ impl Application {
                     self.characters.information =
                         Some(crate::information::WarriorInformation::new(body as usize));
                 } else {
+                    // The creature page opens with its sound.
+                    events.push(Event::Sound { resource_id: 201 });
                     self.combat_information = true;
                     self.creature = events.iter().find_map(|event| {
                         if let Event::CreatureViewed {
@@ -223,7 +203,40 @@ impl Application {
         }
         Ok(HandleOutcome::Complete(next, events))
     }
+}
 
+/// The Archives entry the creature page turns to: the menu item after or before the one shown,
+/// kept within the menu. A page from the Allies menu names no item, so either button turns to
+/// the first entry.
+///
+/// Original: beast
+fn archive_step(
+    archives: &[(usize, String)],
+    view: &crate::creature::Creature,
+    forward: bool,
+) -> Result<usize, centurions_core::RuleError> {
+    let shown = if view.ally {
+        0
+    } else {
+        archives
+            .iter()
+            .position(|(id, _)| *id == view.index)
+            .ok_or("creature selection unavailable")?
+            + 1
+    };
+    let item = if forward {
+        shown + 1
+    } else {
+        shown.saturating_sub(1)
+    };
+    let item = item.max(1).min(archives.len());
+    Ok(archives
+        .get(item.wrapping_sub(1))
+        .ok_or("archive selection unavailable")?
+        .0)
+}
+
+impl Application {
     /// Reopens a member's information screen, as after returning from a sub-dialog.
     pub fn restore_information(&mut self, member: usize) {
         self.characters.information = Some(crate::information::WarriorInformation::new(member));

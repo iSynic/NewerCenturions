@@ -55,6 +55,7 @@ pub(super) fn advance_round(
         mission,
         &tables.monsters,
         &tables.encounters,
+        &state.globals.extra_record,
         RoundCaller {
             active_enemy: combat.macro_monster,
             last_defeated: Some(state.globals.health_context.last_body),
@@ -77,17 +78,19 @@ pub(super) fn advance_round(
         match effect {
             RoundEffect::Sound(resource_id) => events.push(Event::Sound { resource_id }),
             RoundEffect::Text(id) => {
-                state.exploration.as_mut().unwrap().presentation = Some(Presentation::Dialogue {
-                    id,
-                    text: crate::exploration::dialogue(mission, &state.warriors, id)?,
-                });
+                let text = crate::exploration::dialogue(mission, state, id)?;
+                state.exploration.as_mut().unwrap().presentation =
+                    Some(Presentation::Dialogue { id, text });
                 events.push(Event::StoryPresented);
             }
             RoundEffect::Spawn { body, monster } => events.push(Event::CombatantAdded {
                 body,
                 definition: monster,
             }),
-            RoundEffect::Removed(body) => events.push(Event::CombatantRemoved { body }),
+            RoundEffect::Removed(body) => events.extend(crate::combat::round_stories::destroyed(
+                state.combat.as_ref().ok_or("round combat missing")?,
+                body,
+            )?),
             RoundEffect::Dispatch { script, cursor } => {
                 let death_depth = RoundDispatch::death_depth(state);
                 let mut record = mission.script(script)?.to_vec();

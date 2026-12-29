@@ -167,10 +167,44 @@ impl Dialog {
             picker.draw(&self.draft, assets, controls);
             return;
         }
+        let origin = assets.dialog_origin(167);
+        let size = assets.dialog_sizes[&167];
+        draw_rectangle_lines(
+            origin.x - 1.,
+            origin.y - 1.,
+            size.x + 2.,
+            size.y + 2.,
+            1.,
+            BLACK,
+        );
         assets.draw_dialog(167);
         for item in (9..=22).filter(|i| *i != 19) {
             let rect = assets.dialog_rect(167, item);
-            assets.panel(if self.draft.enabled(item) { 179 } else { 180 }, rect);
+            let box_rect = Rect::new(
+                rect.x + 2.,
+                rect.y + ((rect.h - 12.) * 0.5).round(),
+                12.,
+                12.,
+            );
+            draw_rectangle_lines(box_rect.x, box_rect.y, box_rect.w, box_rect.h, 1., YELLOW);
+            if self.draft.enabled(item) {
+                draw_line(
+                    box_rect.x + 1.,
+                    box_rect.y + 1.,
+                    box_rect.right() - 1.,
+                    box_rect.bottom() - 1.,
+                    1.,
+                    YELLOW,
+                );
+                draw_line(
+                    box_rect.right() - 1.,
+                    box_rect.y + 1.,
+                    box_rect.x + 1.,
+                    box_rect.bottom() - 1.,
+                    1.,
+                    YELLOW,
+                );
+            }
             let label = assets.dialog_rect(167, item + 26);
             controls.push(control(
                 item,

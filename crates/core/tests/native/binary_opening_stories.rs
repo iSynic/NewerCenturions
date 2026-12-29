@@ -71,7 +71,18 @@ fn leader_death_stories_match_original_complete_enemy_map_and_order_records() {
             events
         );
         assert_eq!(state, restored);
-        assert_eq!(support::event_sounds(&events), case.n::<Vec<i16>>("sounds"));
+        // Each destroymonster after the script's sound ends with showresults and the monster's
+        // sound word +0x6a, which the harness's single destroy call does not record.
+        let mut sounds = case.n::<Vec<i16>>("sounds");
+        for (before, after) in support::monsters(&case["enemies"])
+            .iter()
+            .zip(support::monsters(&case["after_enemies"]))
+        {
+            if before.stamina().unwrap() > 0 && after.stamina().unwrap() == 0 {
+                sounds.push(word(&before.bytes, 0x6a).unwrap());
+            }
+        }
+        assert_eq!(support::event_sounds(&events), sounds);
         let c = current_combat(&state);
         support::native_expect! {
             records &c.roster.records => &case["after_enemies"], format!("script {} variant {}",case["script"],case["variant"]);
@@ -126,8 +137,14 @@ fn peaceful_camp_choice_teleport_and_cancel_match_original_newland() {
             }
         }
         let p = state.exploration.as_ref().unwrap();
-        if let Some(Presentation::Dialogue { id, .. }) = p.presentation {
-            texts.push(id);
+        match p.presentation {
+            Some(Presentation::Dialogue { id, .. }) => texts.push(id),
+            Some(Presentation::Question { .. }) => {
+                let s = p.script.as_ref().unwrap();
+                let prev = usize::from(s.cursor) - 2;
+                texts.push(word(&s.record, 24 + prev * 2).unwrap());
+            }
+            _ => {}
         }
         if p.presentation.is_none() {
             finished = true;

@@ -52,6 +52,8 @@ pub(crate) fn begin_selected(
     let mode = SpellInfoRecord(packet).target_type();
     let power = state.globals.attack_count;
     let targets = choice_limit(mode, power, state.warriors.len());
+    // Choosing members forgets the member the picked-member token last named.
+    state.named_member = crate::story::text::no_named_member();
     state.outdoor_psi = Some(Selection {
         actor: owner,
         spell: activation.spell,

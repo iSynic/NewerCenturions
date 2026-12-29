@@ -176,24 +176,34 @@ pub(crate) fn begin_stage(
         records
     };
     position.restore_map(stage.start.2, records);
-    position.x = stage.start.0;
-    position.y = stage.start.1;
+    // Stage transition copies the stage's start coordinates into the in-window
+    // position without clearing the map window offsets that Displaymissionname
+    // just set, doubling the starting square before recentring clamps it.
+    position.x = stage.start.0.wrapping_mul(2).clamp(0, 89);
+    position.y = stage.start.1.wrapping_mul(2).clamp(0, 89);
     state.mission_stage = target as i16;
     state.warriors = restore_stage_warriors(&state.warriors)?;
     state.holdover = crate::story::allies::clear_stage_allies(&state.holdover)?;
     state.held_over = 0;
-    position.script = if stage.start_script != 0 {
-        Some(ScriptState::scheduled(
-            authored.script(stage.start_script)?.to_vec(),
-            0,
-        ))
-    } else {
-        None
-    };
+    if let Some(script) = position.script.as_mut() {
+        script.record[4] = stage.start.2 as u8;
+        script.record[5] = stage.start.0 as u8;
+        script.record[6] = stage.start.1 as u8;
+        if stage.start_script != 0 {
+            script.restart_from(&authored.script(stage.start_script)?);
+        }
+    } else if stage.start_script != 0 {
+        let mut script = ScriptState::scheduled(authored.script(stage.start_script)?.to_vec(), 0);
+        script.record[4] = stage.start.2 as u8;
+        script.record[5] = stage.start.0 as u8;
+        script.record[6] = stage.start.1 as u8;
+        position.script = Some(script);
+    }
     position.presentation = Some(Presentation::Prologue {
         resource_id: 1000 + target as i16,
     });
     Ok(vec![
+        Event::Feedback(crate::feedback::stage_name_flash(&stage.name)),
         Event::MissionEntered {
             title: stage.name.clone(),
             x: position.x,

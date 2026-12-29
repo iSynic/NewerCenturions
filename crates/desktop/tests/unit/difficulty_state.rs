@@ -917,20 +917,11 @@ fn item_editor_commits_equipped_changes_and_preserves_saved_provenance() {
         })
         .unwrap();
     ui.inventory.open_trade(actor, restored.warriors.len());
-    for action in [
-        crate::inventory::InventoryAction::Item {
-            side: 0,
-            slot: needle,
-        },
-        crate::inventory::InventoryAction::Activate,
-    ] {
-        if let Some(Action::Command(command)) = ui
-            .resolve_inventory(Some(Action::Inventory(action)), &restored, &content, 20.)
-            .unwrap()
-        {
-            apply(command, &mut restored, &content).unwrap();
-        }
-    }
+    let use_item = Command::UseItem {
+        warrior: actor,
+        slot: needle,
+    };
+    apply(use_item, &mut restored, &content).unwrap();
     assert_eq!(restored.outdoor_psi.as_ref().unwrap().item, Some(700));
     centurions_core::save(&path, &restored, &content).unwrap();
     let mut resumed = centurions_core::load(&path, &content).unwrap();

@@ -95,8 +95,14 @@ fn battle_state(
     position.floor.clone_from(&map.floor);
     position.events.clone_from(&map.events);
     crate::native_common::keep_tile_set(&mut state, content);
+    // Original combatsetup captures ran with WORD 0x439582 cleared (640x480 field).
+    state.set_command_preferences(centurions_core::CommandPreferences {
+        small_combat_field: true,
+        ..Default::default()
+    });
     state.random = RandomState::new(case.n::<u32>("seed_before"));
     begin_battle(&mut state, content, case.n::<i16>("battle"), 0).unwrap();
+    state.set_command_preferences(Default::default());
     state
 }
 

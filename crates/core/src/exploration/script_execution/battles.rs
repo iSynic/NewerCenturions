@@ -1,6 +1,6 @@
 //! Script operations that start, change or end battles.
 use super::super::{StoryBattle, begin_story_battle, finish_script, unsupported};
-use super::{ExtraIndex, Operation, ScriptStep, load_extra};
+use super::{Operation, ScriptStep, load_extra};
 use crate::{Event, Presentation, RuleError, Session, combat, mission};
 use centurions_content::Content;
 use centurions_content::mission::OpeningMission;
@@ -83,12 +83,7 @@ pub(super) fn execute(
         // creature category. Records past the battle roster count as empty.
         Operation::DestroyCategories => {
             if state.phase == crate::Phase::Combat {
-                let extra = &load_extra(
-                    &mut state.globals,
-                    map,
-                    ExtraIndex::Magnitude(parameter),
-                    None,
-                )?;
+                let extra = &load_extra(&mut state.globals, map, parameter, None)?;
                 let codes = (0..5)
                     .map(|i| word(extra, i * 2))
                     .collect::<Result<Vec<_>, _>>()?;
@@ -106,9 +101,8 @@ pub(super) fn execute(
                         .all(|&code| code == 0 || record.has_creature_category(code as usize - 1))
                     {
                         combat::lifecycle::destroy_monster(combat, index)?;
-                        effects.push(Event::CombatantRemoved {
-                            body: index as i16 + 10,
-                        });
+                        effects
+                            .extend(combat::round_stories::destroyed(combat, index as i16 + 10)?);
                     }
                 }
             }
@@ -143,7 +137,7 @@ pub(super) fn execute(
             let extra = &load_extra(
                 &mut state.globals,
                 map,
-                ExtraIndex::Magnitude(parameter),
+                parameter,
                 Some("round tables missing"),
             )?;
             let target = if out_of_combat_round {
@@ -175,12 +169,7 @@ pub(super) fn execute(
             script.restart_from(&map.script(target)?);
         }
         Operation::SelectedSpell | Operation::PartySpell => {
-            let extra = &load_extra(
-                &mut state.globals,
-                map,
-                ExtraIndex::Magnitude(parameter),
-                None,
-            )?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             effects.extend(crate::story::spell::apply(
                 state,
                 content,
@@ -193,12 +182,7 @@ pub(super) fn execute(
             }
         }
         Operation::SelectPartyBySave => {
-            let extra = &load_extra(
-                &mut state.globals,
-                map,
-                ExtraIndex::Magnitude(parameter),
-                None,
-            )?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             let (packet, in_spell) = state
                 .combat
                 .as_ref()
@@ -224,14 +208,7 @@ pub(super) fn execute(
             )?;
         }
         Operation::EditSchedule => {
-            let extra_index = usize::try_from(parameter)
-                .map_err(|_| RuleError::Invalid("negative schedule extra index".into()))?;
-            let extra = &load_extra(
-                &mut state.globals,
-                map,
-                ExtraIndex::Exact(extra_index),
-                None,
-            )?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             crate::story::schedule::edit(&mut position.schedule, extra, position.day)?;
         }
         Operation::GroupBattle => {

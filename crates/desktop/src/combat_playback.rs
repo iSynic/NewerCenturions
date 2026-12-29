@@ -45,17 +45,35 @@ pub enum ResultSlot {
 }
 
 /// What a step shows: nothing, the spell's name, a body's move, a damaged monster
-/// brought into view, a result icon, a spell effect, a missile's flight, or a framed
-/// body.
+/// brought into view, a killed monster brought into view, a result icon, a spell
+/// effect, a missile's flight, or a framed body.
 enum Visual {
     None,
     SpellInfo(SpellInfo),
-    Move { body: i16, point: (i16, i16) },
-    Stage { body: i16 },
+    Move {
+        body: i16,
+        point: (i16, i16),
+    },
+    Stage {
+        body: i16,
+    },
+    Center {
+        body: i16,
+    },
     Icon(ResultIcon),
-    Effect { bodies: u128, base: i16, ticks: i16 },
+    Effect {
+        bodies: u128,
+        base: i16,
+        ticks: i16,
+    },
     Flight(FlightFrames),
-    Framed { body: i16 },
+    Framed {
+        body: i16,
+    },
+    /// killbody's death cicn over the body, which stays until bodyground clears it.
+    Death {
+        body: i16,
+    },
 }
 
 /// The preferences and spell values the playback reads.
@@ -263,12 +281,17 @@ pub struct Playback {
     pub spell_info: Option<SpellInfo>,
     /// spelleffect's flash: drawbody(body, 1) frames the body until drawbody(body, 0).
     pub framed: Option<i16>,
+    /// The body being killed and its death cicn, plotted over its cells until they are cleared.
+    pub dying: Option<(i16, i16)>,
     /// The view origin while playing. movemonster recentres only when a body
     /// leaves view cells 1..8; showresults' centerfield passes the current
     /// centre, so it only redraws.
     pub view: Option<(i16, i16)>,
     aim_offset: (i16, i16),
     large_field: bool,
+    /// The last spell's targeting mode: showresults leaves the view alone for modes
+    /// 6, 9 and 10.
+    targeting: u8,
     steps: VecDeque<Step>,
     until: f64,
 }
@@ -398,12 +421,23 @@ struct Builder<'a> {
     ray: Option<(usize, FlightFrames, i16)>,
     /// The monster whose result message already brought it into view.
     staged: Option<i16>,
+    /// The monster destroymonster removed, whose cells are cleared after its result line.
+    destroyed: Option<i16>,
+    /// The body casting a spell or firing, centred once at cast start.
+    cast_caster: Option<i16>,
+    /// Whether cast's opening recentre on the caster has already been queued.
+    cast_centered: bool,
 }
 
 impl<'a> Builder<'a> {
     /// Starts a build of the steps for `events` with the animation delay for the
     /// speed setting.
-    fn new(events: &'a [Event], settings: &'a Settings, plan: &'a Plan) -> Self {
+    fn new(
+        events: &'a [Event],
+        settings: &'a Settings,
+        plan: &'a Plan,
+        cast_caster: Option<i16>,
+    ) -> Self {
         let animation_delay = animation_delay(settings.speed);
         Self {
             events,
@@ -424,6 +458,26 @@ impl<'a> Builder<'a> {
             effect: settings.effect,
             ray: None,
             staged: None,
+            destroyed: None,
+            cast_caster,
+            cast_centered: false,
+        }
+    }
+
+    /// Recentres on the caster once before a cast starts its flights.
+    ///
+    /// Original: cast, center
+    fn center_cast_start(&mut self) {
+        if !self.cast_centered
+            && let Some(caster) = self.cast_caster
+        {
+            self.cast_centered = true;
+            self.steps.push_back(Step {
+                events: vec![],
+                visual: Visual::Center { body: caster },
+                hit: None,
+                ticks: 0,
+            });
         }
     }
 
@@ -450,6 +504,7 @@ impl<'a> Builder<'a> {
             Event::Sound { .. } | Event::Delay { .. } => self.pending.push(event.clone()),
             // A flight without a presented result plays after its launch sound.
             Event::Launch { flight, .. } => {
+                self.center_cast_start();
                 self.pending.push(event.clone());
                 if let Some(flight) = flight.0 {
                     self.push_flight(self.frames(flight));
@@ -482,6 +537,7 @@ impl<'a> Builder<'a> {
                 defeated: false,
                 ..
             } if *damage < 0 && !self.area_path => self.on_heal(event, *target, *damage),
+            Event::MonsterDestroyed { body } => self.on_destroyed(event, *body),
             _ => self.immediate.push(event.clone()),
         }
         self.end_ray(index);
@@ -514,6 +570,7 @@ impl<'a> Builder<'a> {
 
     /// Adds a step that plays a missile flight.
     fn push_flight(&mut self, frames: FlightFrames) {
+        self.center_cast_start();
         self.push(Visual::Flight(frames), None, frames.length());
     }
 
@@ -657,6 +714,25 @@ impl<'a> Builder<'a> {
                     })
                 });
             self.push(visual, None, result_ticks(self.settings.speed));
+            if self.destroyed == Some(*body) {
+                self.clear_destroyed();
+            }
+        }
+    }
+
+    /// bodyground clears the destroyed monster's cells once its result line has shown.
+    fn clear_destroyed(&mut self) {
+        if let Some(body) = self.destroyed.take() {
+            self.steps.push_back(Step {
+                events: vec![],
+                visual: Visual::None,
+                hit: Some(Hit {
+                    body,
+                    damage: 0,
+                    defeated: true,
+                }),
+                ticks: 0,
+            });
         }
     }
 
@@ -709,6 +785,15 @@ impl<'a> Builder<'a> {
         // shows none. A killing hit skips showresults: killbody waits 15 ticks
         // before bodyground and bodyfield clear the body.
         let killed = defeated && !crate::acting::is_warrior_body(target);
+        if killed {
+            // killbody brings a killed monster into view first.
+            self.steps.push_back(Step {
+                events: vec![],
+                visual: Visual::Center { body: target },
+                hit: None,
+                ticks: 0,
+            });
+        }
         // attack's showresults code 0 prints the damage line.
         if matches!(event, Event::AttackResolved { .. })
             && !killed
@@ -721,7 +806,9 @@ impl<'a> Builder<'a> {
             let flash = self.flash(target);
             self.steps.push_back(flash);
         }
-        let visual = if icon == 0 || killed {
+        let visual = if killed {
+            Visual::Death { body: target }
+        } else if icon == 0 {
             Visual::None
         } else {
             Visual::Icon(ResultIcon {
@@ -763,6 +850,23 @@ impl<'a> Builder<'a> {
             self.killbody_delay = true;
         }
         self.impact = matches!(event, Event::AttackResolved { .. }) && !killed;
+    }
+
+    /// A destroyed monster is brought into view and its death cicn plotted over it; showresults
+    /// names it, and then bodyground clears its cells.
+    ///
+    /// Original: destroymonster
+    fn on_destroyed(&mut self, event: &Event, body: i16) {
+        self.immediate.push(event.clone());
+        self.clear_destroyed();
+        self.steps.push_back(Step {
+            events: std::mem::take(&mut self.pending),
+            visual: Visual::Center { body },
+            hit: None,
+            ticks: 0,
+        });
+        self.push(Visual::Death { body }, None, 0);
+        self.destroyed = Some(body);
     }
 
     /// Adds the step for a miss.
@@ -823,6 +927,7 @@ impl<'a> Builder<'a> {
         if !self.pending.is_empty() {
             self.push(Visual::None, None, 0);
         }
+        self.clear_destroyed();
         Some((
             Playback {
                 session: previous,
@@ -833,9 +938,11 @@ impl<'a> Builder<'a> {
                 missile_icon: None,
                 aim_offset: self.settings.aim_offset,
                 large_field: self.settings.large_field,
+                targeting: self.settings.targeting,
                 result_slot: None,
                 spell_info: None,
                 framed: None,
+                dying: None,
                 view: None,
                 steps: self.steps,
                 until: 0.,
@@ -854,7 +961,17 @@ impl Playback {
         settings: &Settings,
     ) -> Option<(Self, Vec<Event>)> {
         let plan = Plan::new(events);
-        let mut builder = Builder::new(events, settings, &plan);
+        let cast_caster = events
+            .iter()
+            .find_map(|event| match event {
+                Event::SpellResolved {
+                    caster: Some(body), ..
+                } => Some(*body),
+                Event::AttackResolved { attacker, .. } => Some(*attacker),
+                _ => None,
+            })
+            .or_else(|| previous.combat.as_ref().and_then(|c| c.active_body()));
+        let mut builder = Builder::new(events, settings, &plan, cast_caster);
         for (index, event) in events.iter().enumerate() {
             builder.read(index, event);
         }
@@ -876,12 +993,15 @@ impl Playback {
         self.effect = None;
         self.flight = None;
         self.framed = None;
-        // showresults plots its target's cicn in the result rectangle.
-        if let Some(body) = step.events.iter().rev().find_map(|event| match event {
-            Event::Feedback(GameFeedback::CombatResult { body, .. }) => Some(*body),
-            _ => None,
-        }) {
-            self.result_slot = self.target_slot(body);
+        // showresults brings its target into view, then plots the target's cicn in the
+        // result rectangle.
+        for event in &step.events {
+            if let Event::Feedback(GameFeedback::CombatResult { body, .. }) = event {
+                if !matches!(self.targeting, 6 | 9 | 10) {
+                    self.center(*body);
+                }
+                self.result_slot = self.target_slot(*body);
+            }
         }
         match step.visual {
             Visual::None => {}
@@ -922,6 +1042,8 @@ impl Playback {
             }
             Visual::Icon(icon) => self.icon = Some(icon),
             Visual::Stage { body } => self.stage(body),
+            Visual::Center { body } => self.center(body),
+            Visual::Death { body } => self.dying = self.death_icon(body),
             Visual::Move { body, point } => {
                 if self.place(body, point).is_err() {
                     // The copy no longer matches the field the rules saw:
@@ -1020,11 +1142,26 @@ impl Playback {
         let Some((point, _)) = Self::body_cell(combat, body) else {
             return;
         };
-        let large = i16::from(self.large_field);
-        let (x, y) = (point.0 - origin.0, point.1 - origin.1);
-        if !((1..8 + 5 * large).contains(&x) && (1..8 + 4 * large).contains(&y)) {
+        if !crate::combat_controls::in_window(origin, point, self.large_field) {
             self.view = Some(crate::combat_controls::centered(
                 combat,
+                point,
+                self.large_field,
+            ));
+        }
+    }
+
+    /// Brings a body into view when it stands outside view cells 1 to 8.
+    ///
+    /// Original: center
+    fn center(&mut self, body: i16) {
+        let (Some(origin), Some(combat)) = (self.view, self.session.combat.as_ref()) else {
+            return;
+        };
+        if let Some((point, _)) = Self::body_cell(combat, body) {
+            self.view = Some(crate::combat_controls::center(
+                combat,
+                origin,
                 point,
                 self.large_field,
             ));
@@ -1101,6 +1238,14 @@ impl Playback {
         Ok(())
     }
 
+    /// The body and the cicn killbody plots over it as it dies: 2015 plus its size class.
+    ///
+    /// Original: killbody, destroymonster
+    fn death_icon(&self, body: i16) -> Option<(i16, i16)> {
+        let (_, size) = Self::body_cell(self.session.combat.as_ref()?, body)?;
+        Some((body, 2015 + size))
+    }
+
     /// The hit's stamina on the copy. A defeated NPC leaves the field, as
     /// killbody's bodyground does; a warrior stays on its cell.
     fn hit(&mut self, hit: Hit) {
@@ -1127,10 +1272,13 @@ impl Playback {
                 .record_mut()
                 .set_stamina(stamina.wrapping_sub(hit.damage));
         }
-        if hit.defeated
-            && let Ok(map) = footprint::restore_body(combat, hit.body)
-        {
-            combat.field = map;
+        if hit.defeated {
+            if self.dying.is_some_and(|(body, _)| body == hit.body) {
+                self.dying = None;
+            }
+            if let Ok(map) = footprint::restore_body(combat, hit.body) {
+                combat.field = map;
+            }
         }
     }
 

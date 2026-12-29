@@ -48,8 +48,8 @@ pub fn begin(
         .combat
         .as_ref()
         .ok_or_else(|| RuleError::Invalid("combat tables missing".into()))?;
-    let encounter = crate::exploration::read_extra(
-        &mut state.globals,
+    let encounter = crate::exploration::read_extra_into(
+        &mut state.globals.extra_record,
         &tables.encounters,
         encounter_id.unsigned_abs(),
     );
@@ -151,8 +151,8 @@ fn begin_group_return(
         )
         .ok_or_else(|| RuleError::Invalid("map missing".into()))?;
     let tables = map.combat.as_ref().ok_or("combat tables missing")?;
-    let extra = crate::exploration::read_extra(
-        &mut state.globals,
+    let extra = crate::exploration::read_extra_into(
+        &mut state.globals.extra_record,
         &tables.encounters,
         parameter.unsigned_abs(),
     );
@@ -209,8 +209,8 @@ pub fn begin_npc(
         .map(position.map)
         .ok_or_else(|| RuleError::Invalid("map missing".into()))?;
     let tables = map.combat.as_ref().ok_or("combat tables missing")?;
-    let extra = crate::exploration::read_extra(
-        &mut state.globals,
+    let extra = crate::exploration::read_extra_into(
+        &mut state.globals.extra_record,
         &tables.encounters,
         parameter.unsigned_abs(),
     );
@@ -299,7 +299,11 @@ pub(super) fn begin_battle_with_group(
     let direction = state.random.bound(360);
     state.globals.monsters.rebase_origin(map.map_shift);
     let distance = state.random.bound(i16::from(battle.distance));
-    let base = direction_offset(direction, distance);
+    let mut base = direction_offset(direction, distance);
+    if !state.command_preferences.small_combat_field {
+        base.0 = base.0.wrapping_add(2);
+        base.1 = base.1.wrapping_add(2);
+    }
     let mut squad = place_squad(
         &mut map,
         mission,
@@ -464,6 +468,7 @@ pub(super) fn begin_battle_with_group(
     if matches!(initialized, runtime::TurnInitialization::Ready(true)) {
         effects.extend(runtime::end_turn(state, content)?);
     }
+    runtime::refresh_active_item_context(state, content)?;
     Ok(effects)
 }
 /// The first slot of the battle order that holds a combatant. Slot zero is never a turn.

@@ -29,7 +29,7 @@ pub(super) fn recover(
         } else {
             level / 4
         } as i8;
-        if !crate::story::inventory::use_party_charge(state, content, FOOD)? {
+        if !crate::story::inventory::use_party_charge(state, content, FOOD, events)? {
             amount /= 2;
         }
         let healing = i16::from(amount.max(1)).wrapping_add(

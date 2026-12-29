@@ -68,13 +68,19 @@ pub fn handle(
 ) -> bool {
     match action {
         Action::CombatView(view) => {
-            ui.combat_view.change(state, view);
-            // showrange plays sound 0x89 once the lines are drawn.
-            if matches!(view, crate::combat_controls::ViewAction::Reveal)
-                && ui.combat_view.reveal
-                && let Some(audio) = audio
-            {
-                audio.play(&[Event::Sound { resource_id: 0x89 }]);
+            use crate::combat_controls::ViewAction;
+            let large = ui.large_field();
+            ui.combat_view
+                .change(state, view, ui.targeting.cursor, large);
+            // showrange plays sound 0x89 once the lines are drawn; Center plays
+            // 147 before centerstage, and centerstage plays it for a step.
+            let sound = match view {
+                ViewAction::Reveal if ui.combat_view.reveal => Some(0x89),
+                ViewAction::Center | ViewAction::Next | ViewAction::Previous => Some(147),
+                _ => None,
+            };
+            if let (Some(resource_id), Some(audio)) = (sound, audio) {
+                audio.play(&[Event::Sound { resource_id }]);
             }
         }
         Action::PanCombat(x, y) => ui.combat_view.pan(state, (x, y)),
@@ -107,6 +113,15 @@ pub fn handle(
             }
         }
         Action::Open(inspection) => {
+            if matches!(
+                inspection,
+                presentation::Inspection::Items | presentation::Inspection::Psi
+            ) && application.audio.sound
+                && let Some(audio) = audio
+                && crate::command_result::ambient_cycle(state, content)
+            {
+                audio.start_ambient(macroquad::time::get_time());
+            }
             if inspection == presentation::Inspection::Psi
                 && !state.exploration.as_ref().is_some_and(|p| {
                     matches!(
@@ -117,6 +132,14 @@ pub fn handle(
                 && !press_psi(state, content, application, ui, audio)
             {
                 return false;
+            }
+            if matches!(
+                inspection,
+                presentation::Inspection::CreatureConditions(_)
+                    | presentation::Inspection::CreatureItems(_)
+            ) && let Some(audio) = audio
+            {
+                audio.quiet_all();
             }
             if matches!(
                 inspection,
@@ -295,9 +318,15 @@ fn enter_items(
     button_sound: bool,
     audio: Option<&Audio>,
 ) -> Result<(), centurions_core::RuleError> {
-    let events = if crate::inventory::Inventory::shop(state) || ui.inventory.trade_requested() {
-        ui.inventory.open_trade(owner, state.warriors.len());
+    let events = if crate::inventory::Inventory::shop(state) {
+        // The shop window opens on the shopper, the warrior selected when the shop was entered.
+        let shopper = state.globals.health_context.char_select_new;
+        ui.inventory.open_trade(shopper, state.warriors.len());
         apply(ui.inventory.context_command(), state, content)?
+    } else if ui.inventory.trade_requested() {
+        ui.inventory.open_trade(owner, state.warriors.len());
+        let members = ui.inventory.members;
+        apply(Command::OpenTrade { members }, state, content)?
     } else {
         let quick_info = application
             .preferences

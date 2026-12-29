@@ -284,11 +284,6 @@ pub(crate) fn shared_operation(opcode: i16) -> bool {
     )
 }
 
-/// The ten-byte extra record with the given number.
-fn extra(extras: &[u8], id: i16) -> Result<&[u8], RuleError> {
-    Ok(span(extras, usize::from(id.unsigned_abs()) * 10, 10)?)
-}
-
 /// A round script replaces itself: the signed round count is tested and the slot
 /// cleared before the replacement is chosen.
 ///
@@ -397,6 +392,33 @@ fn killbody_origin(
     }
 }
 
+/// What destroying a monster shows: the view comes round to its body, which leaves the field, then
+/// its result line, Destroyed for a mechanical body and Killed for any other, and its sound.
+///
+/// Original: destroymonster, showresults
+pub(crate) fn destroyed(combat: &Combat, body: i16) -> Result<Vec<crate::Event>, RuleError> {
+    use centurions_content::records::EnemyRecord;
+    let index = usize::try_from(body - 10).map_err(|_| "destroyed body is no monster")?;
+    let monster = combat.story_record(index)?.record();
+    Ok(vec![
+        crate::Event::MonsterDestroyed { body },
+        crate::Event::CombatantRemoved { body },
+        crate::Event::Feedback(crate::feedback::GameFeedback::CombatResult {
+            body,
+            code: if monster.has_creature_category(EnemyRecord::MECHANICAL_CATEGORY) {
+                -14
+            } else {
+                -2
+            },
+            amount: 0,
+            audible: false,
+        }),
+        crate::Event::Sound {
+            resource_id: monster.death_sound()?,
+        },
+    ])
+}
+
 /// Destroys monsters of a class, starting from the body killbody last handled
 /// rather than the story's origin.
 ///
@@ -467,7 +489,8 @@ pub(crate) fn destroy_class(
     Ok(removed)
 }
 
-/// Runs the round scripts at the start of a round, before the hourly reduction.
+/// Runs the round scripts at the start of a round, before the hourly reduction, starting from an
+/// empty extra row.
 ///
 /// Original: getup
 pub fn advance(
@@ -484,20 +507,23 @@ pub fn advance(
         state,
         mission,
         definitions,
-        extras,
+        (extras, &[]),
         caller,
         random,
         false,
     )
 }
 
-/// Session predicates execute in the shared interpreter before their RNG draw.
+/// Session predicates execute in the shared interpreter before their RNG draw. The scripts read
+/// their extra records over the battle's current extra row.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn advance_for_session(
     combat: &mut Combat,
     state: &mut RoundMacros,
     mission: &OpeningMission,
     definitions: &[u8],
     extras: &[u8],
+    extra_row: &[u8],
     caller: RoundCaller,
     random: &mut RandomState,
 ) -> Result<RoundOutcome, RuleError> {
@@ -506,7 +532,7 @@ pub(crate) fn advance_for_session(
         state,
         mission,
         definitions,
-        extras,
+        (extras, extra_row),
         caller,
         random,
         true,
@@ -520,7 +546,7 @@ fn advance_inner(
     state: &mut RoundMacros,
     mission: &OpeningMission,
     definitions: &[u8],
-    extras: &[u8],
+    extras: (&[u8], &[u8]),
     caller: RoundCaller,
     random: &mut RandomState,
     dispatch_predicates: bool,
@@ -552,7 +578,7 @@ fn run(
     state: &mut RoundMacros,
     mission: &OpeningMission,
     definitions: &[u8],
-    extras: &[u8],
+    (extras, extra_row): (&[u8], &[u8]),
     caller: RoundCaller,
     random: &mut RandomState,
     dispatch_predicates: bool,
@@ -585,6 +611,7 @@ fn run(
     let mut next_state = state.clone();
     let mut next_random = random.clone();
     let mut outcome = RoundOutcome::default();
+    let mut row = extra_row.to_vec();
     if next_state
         .pending
         .as_ref()
@@ -663,13 +690,13 @@ fn run(
             }
             Operation::Sound => outcome.effects.push(RoundEffect::Sound(value)),
             Operation::NeutralizeActors => {
-                let record = extra(extras, value)?;
-                outcome.extra_record = Some(record.to_vec());
+                let record = &crate::exploration::read_extra_into(&mut row, extras, value as u16);
+                outcome.extra_record = Some(record.clone());
                 neutralize(&mut next, record)?;
             }
             Operation::SummonActors => {
-                let record = extra(extras, value)?;
-                outcome.extra_record = Some(record.to_vec());
+                let record = &crate::exploration::read_extra_into(&mut row, extras, value as u16);
+                outcome.extra_record = Some(record.clone());
                 spawn(
                     &mut next,
                     mission,
@@ -681,8 +708,8 @@ fn run(
                 )?;
             }
             Operation::RemoveActorClass => {
-                let record = extra(extras, value)?;
-                outcome.extra_record = Some(record.to_vec());
+                let record = &crate::exploration::read_extra_into(&mut row, extras, value as u16);
+                outcome.extra_record = Some(record.clone());
                 outcome.effects.extend(
                     destroy_class(
                         &mut next,
@@ -696,8 +723,8 @@ fn run(
                 );
             }
             Operation::ReplaceRoundScript => {
-                let record = extra(extras, value)?;
-                outcome.extra_record = Some(record.to_vec());
+                let record = &crate::exploration::read_extra_into(&mut row, extras, value as u16);
+                outcome.extra_record = Some(record.clone());
                 let Some(target) =
                     replacement(&mut next_state, program.slot, record, &mut next_random)?
                 else {
@@ -708,8 +735,9 @@ fn run(
                 program.cursor = 0;
             }
             Operation::ChanceBranch if !dispatch_predicates => {
-                let predicate = extra(extras, value)?;
-                outcome.extra_record = Some(predicate.to_vec());
+                let predicate =
+                    &crate::exploration::read_extra_into(&mut row, extras, value as u16);
+                outcome.extra_record = Some(predicate.clone());
                 if next_random.bound(100) <= word(predicate, 0)? {
                     match word(predicate, 2)? {
                         -2 | 2 => program.cursor = 8,

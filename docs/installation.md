@@ -41,8 +41,7 @@ window at the chosen size.
 ## Linux
 
 Run `./The\ New\ Centurions`. The desktop backend requires X11 or XWayland and
-the X11, OpenGL and ALSA runtime libraries. Install `zenity` or `kdialog` for
-Save/Open dialogs.
+the X11, OpenGL and ALSA runtime libraries.
 
 If your extractor drops executable permissions:
 
@@ -57,18 +56,21 @@ Choose Apple Silicon (`aarch64`) or Intel (`x86_64`) to match your Mac. Put
 Finder. It discovers content beside the bundle.
 
 The experimental bundle has an ad hoc signature, not Developer ID signing or
-notarization. macOS may require approval in Privacy & Security. Save/Open uses
-the macOS file panels through the system scripting host.
+notarization. macOS may require approval in Privacy & Security.
 
 ## Saves and preferences
 
-Save and Open use named-file dialogs. Fast Save reuses the last successfully
-saved or loaded filename. Cancelling a dialog or loading a malformed save
+Save and Load open the game's own chooser of saved-game slots, A to K, each
+with a description you can type. Each slot is a file `Game A.json` to
+`Game K.json` in the saves folder, with the descriptions in `Game Descriptions`
+beside them. Fast Save writes the slot chosen last. Loading a slot that holds no
+saved game of the reconstruction reads the original game's saved game in that
+slot, if there is one. Cancelling the chooser or loading a malformed save
 leaves the current session intact.
 
 New saves are separate from original Mac saves. Original warriors, saves and
-game data remain read-only. Imported saves require a new destination before
-saving. Complete compatibility with populated original Mac saves remains
+game data remain read-only; erasing a slot removes only the reconstruction's
+saved game. Complete compatibility with populated original Mac saves remains
 unverified. Back up reconstructed saves before changing builds.
 
 Default locations for saves, preferences, created warriors and logs:

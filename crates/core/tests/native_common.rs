@@ -15,13 +15,78 @@ pub fn earned_start(receipt: &Value) -> Session {
     state
 }
 
-/// The recording held fatigue at its 135 clamp for the whole prefix, so the
-/// native-compared actions that follow start from the receipt's own value.
+/// The recording held fatigue at its 135 clamp for the whole prefix and predates
+/// location-targeted Psi casts deducting loaded-weapon rounds from slot 0, so the
+/// native-compared actions that follow start from the receipt's own values.
 pub fn earned_rejoin(state: &mut Session, receipt: &Value) {
     state.exploration.as_mut().unwrap().fatigue =
         receipt["starting_session"]["exploration"]["fatigue"]
             .as_i64()
             .unwrap() as i16;
+    for (warrior, spells) in [(1, &[2101_i64, 2204][..]), (5, &[1305_i64][..])] {
+        let area_casts = receipt
+            .array("commands")
+            .iter()
+            .filter(|cmd| {
+                cmd.get("CastPsi")
+                    .and_then(|c| c.get("spell"))
+                    .and_then(Value::as_i64)
+                    .is_some_and(|spell| spells.contains(&spell))
+            })
+            .count() as i16;
+        if area_casts > 0 {
+            let quantity = state.warriors[warrior]
+                .record()
+                .inventory_quantity(0)
+                .unwrap()
+                .wrapping_add(area_casts);
+            state.warriors[warrior]
+                .record_mut()
+                .set_inventory_quantity(0, quantity);
+        }
+    }
+}
+
+/// Historical receipts paused on a negative dialogue id immediately before a
+/// battle and ran battle entry under the 640x480 monster placement offset;
+/// adapt those steps without rewriting the frozen receipt bytes.
+pub fn earned_steps(receipt: &Value) -> Vec<(usize, Command, Vec<Event>)> {
+    let commands = receipt.array("commands");
+    let ordered_events = receipt.array("ordered_events");
+    assert_eq!(ordered_events.len(), commands.len());
+    let mut out = Vec::with_capacity(commands.len());
+    let mut i = 0;
+    while i < commands.len() {
+        let cmd: Command = serde_json::from_value(commands[i].clone()).unwrap();
+        let mut evs: Vec<Event> = serde_json::from_value(ordered_events[i].clone()).unwrap();
+        if evs.last() == Some(&Event::StoryPresented)
+            && i + 1 < commands.len()
+            && commands[i + 1] == serde_json::json!("Continue")
+        {
+            let next_evs: Vec<Event> =
+                serde_json::from_value(ordered_events[i + 1].clone()).unwrap();
+            if next_evs
+                .iter()
+                .any(|e| matches!(e, Event::CombatStarted { .. }))
+            {
+                evs.pop();
+                evs.extend(next_evs);
+                let cmd = Command::WithPreferences {
+                    command: Box::new(cmd),
+                    preferences: centurions_core::CommandPreferences {
+                        small_combat_field: true,
+                        ..Default::default()
+                    },
+                };
+                out.push((i, cmd, evs));
+                i += 2;
+                continue;
+            }
+        }
+        out.push((i, cmd, evs));
+        i += 1;
+    }
+    out
 }
 
 /// Historical command recordings omitted showresults151a88 for the Shield packet.

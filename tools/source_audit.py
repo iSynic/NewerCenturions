@@ -213,6 +213,8 @@ REFERENCE_TESTS = {
     "tools/reference.py",
     "tools/reference_debug.py",
     "tools/registration_status.py",
+    "tools/systemless_oracle.py",
+    "tools/build_oracle_scenario.py",
     "tests/python/test_reference_capture.py",
     "tests/python/test_translation_plan.py",
     "tests/python/native_menu_reference.py",

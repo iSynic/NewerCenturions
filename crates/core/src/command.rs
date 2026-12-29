@@ -209,12 +209,27 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "is_zero_row")]
         selected_row: i16,
     },
+    /// The Items window's member strip: the shown owner's pack is tidied, and a member other than
+    /// the owner becomes the owner.
+    SwitchStripOwner {
+        warrior: usize,
+        scroll: usize,
+        #[serde(default)]
+        quick_info: bool,
+        /// The highlighted display row, kept across owners; zero at startup.
+        #[serde(default, skip_serializing_if = "is_zero_row")]
+        selected_row: i16,
+    },
+    /// A press of an Items scroll arrow, or `continued` for the rows it moves while the button
+    /// stays down.
     ScrollInventory {
         warrior: usize,
         scroll: usize,
         delta: i16,
         #[serde(default)]
         quick_info: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        continued: bool,
     },
     /// Clicking an Items row highlights display row 0..10.
     HighlightInventoryRow {
@@ -299,6 +314,8 @@ pub enum Command {
     SelectCombatWeapon {
         slot: usize,
     },
+    /// The combat weapon menu closing with no choice.
+    CloseCombatWeapons,
     ViewCombatBody {
         body: i16,
     },
@@ -380,11 +397,14 @@ pub enum Command {
         spell: i16,
         power: i16,
     },
-    /// Command with a digit key: casts the selected warrior's preset scan (slot 1 to 10; the 0 key
-    /// is slot 10) outside combat.
+    /// Command with a digit key: casts the preset scan (slot 1 to 10; the 0 key is slot 10) of the
+    /// selected warrior outside combat, or of the warrior whose turn it is in battle.
     FastSpell {
         slot: u8,
     },
+    /// A key the main loop reads while a paid fast spell waits: the Psi control no longer casts it
+    /// without asking. Sent only while one waits.
+    CheckKeypad,
     Reload {
         warrior: usize,
     },
@@ -455,6 +475,56 @@ pub enum Command {
         scroll: usize,
         row: usize,
     },
+    /// The Items window's Weapon button, before its weapon menu opens.
+    PressWeapon {
+        warrior: usize,
+    },
+    /// The Items window's weapon menu closing on a slot, or on no choice.
+    ChangeWeapon {
+        warrior: usize,
+        slot: Option<usize>,
+    },
+    /// The field's or the Items window's Trade button: the trade window opens on two warriors'
+    /// packs, the left one's and the right one's.
+    OpenTrade {
+        members: [usize; 2],
+    },
+    /// A member strip of the shop or trade window: `member` chosen for the left (0) or right (1)
+    /// list while `members` are the owners shown.
+    ChooseOwner {
+        members: [usize; 2],
+        side: usize,
+        member: usize,
+    },
+    /// The Items window's list of the owner's items closing on menu item `choice` (0 for none),
+    /// listed for every member when the Command key was held.
+    ChooseListedItem {
+        warrior: usize,
+        choice: usize,
+        every_member: bool,
+    },
+    /// The shop or trade window put up again once the item information an option-drag opened
+    /// over it is closed.
+    RestoreItemsWindow {
+        members: [usize; 2],
+        shop_family: usize,
+    },
+    /// A category button of the shop window: the stock of item family `family` is chosen while
+    /// `shown` is the family shown before and `members` are the owners shown.
+    ChooseShopFamily {
+        members: [usize; 2],
+        shown: usize,
+        family: usize,
+    },
+    /// An owner's portrait button of the shop or trade window, for the left (0) or right (1) list,
+    /// before the warrior view opens.
+    ViewOwner {
+        members: [usize; 2],
+        side: usize,
+    },
+    /// The Load and Save chooser opening: it sounds one of its two opening sounds, drawn from the
+    /// game's random numbers.
+    FilePrep,
 }
 
 /// Whether a row is zero, so it can be left out of a serialized command.

@@ -7,11 +7,7 @@ use crate::{ContentError, span, word};
 /// Encounter EXTRA for opcode 120, which replaces a monster.
 pub struct ActorReplacementExtra<'a>(pub &'a [u8]);
 
-impl<'a> ActorReplacementExtra<'a> {
-    /// The EXTRA record for the signed parameter `id`, picked by its magnitude.
-    pub fn select(table: &'a [u8], id: i16) -> Result<Self, ContentError> {
-        Ok(Self(ExtraTable(table).by_magnitude(id)?))
-    }
+impl ActorReplacementExtra<'_> {
     /// -1 removes the selected monster; other values name the replacement.
     pub fn replacement(&self) -> Result<i16, ContentError> {
         word(self.0, 0)

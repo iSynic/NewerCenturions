@@ -33,6 +33,7 @@ pub(super) fn resolve_attack_with_death(
     buffs: &[u8],
     buffers: &mut crate::ammunition::LoadedItems,
     death_processing: Option<DeathProcessing>,
+    bare_hand_bonus: i16,
 ) -> Result<Vec<Event>, RuleError> {
     resolve_attack_result(
         combat,
@@ -47,6 +48,7 @@ pub(super) fn resolve_attack_with_death(
         buffs,
         buffers,
         death_processing,
+        bare_hand_bonus,
     )
     .map(|outcome| outcome.events)
 }
@@ -71,6 +73,7 @@ pub(super) fn resolve_attack_result(
     buffs: &[u8],
     buffers: &mut crate::ammunition::LoadedItems,
     death_processing: Option<DeathProcessing>,
+    bare_hand_bonus: i16,
 ) -> Result<AttackOutcome, RuleError> {
     let presents_result = attacker >= 10
         || warriors[attacker as usize].record().attacks_used()?
@@ -106,6 +109,7 @@ pub(super) fn resolve_attack_result(
         buffs,
         info: &info,
         death_processing,
+        bare_hand_bonus,
     };
     let mut death_handled = false;
     let result = if attacker < 10 {
@@ -165,6 +169,7 @@ struct Swing<'a> {
     /// The attack packet as it stood before this attack.
     info: &'a Vec<u8>,
     death_processing: Option<DeathProcessing>,
+    bare_hand_bonus: i16,
 }
 
 /// A warrior's strike: its weapon work while attacks remain, then the unarmed or melee
@@ -200,7 +205,7 @@ fn warrior_strike(
             random,
             combat.difficulty,
         )?,
-        attacks => match warrior_attack::warrior_melee(
+        attacks => match warrior_attack::warrior_melee_with_bare_hand_bonus(
             combat,
             warriors,
             random,
@@ -210,6 +215,7 @@ fn warrior_strike(
             attacks.ok_or("warrior melee attack table missing")?,
             swing.info,
             swing.buffs,
+            swing.bare_hand_bonus,
         )? {
             WarriorMelee::Halted { packet, warned } => {
                 return Ok(ControlFlow::Break(AttackOutcome {

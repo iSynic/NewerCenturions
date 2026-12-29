@@ -8,9 +8,12 @@ use crate::{
     save_files, window,
 };
 use centurions_content::Content;
-use centurions_core::{Command, Session};
+use centurions_core::{Command, Phase, Session};
 use macroquad::prelude::*;
-use std::{io::Write, path::Path};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 /// The scenario and level whose content the renderer last selected.
 pub(crate) type RenderContext = Option<((Option<String>, u8), Content)>;
@@ -136,10 +139,10 @@ pub(crate) fn select_render_context(
     }
 }
 
-/// Starts the next step of a playing combat command once feedback is idle.
-pub(crate) fn advance_playback(ui: &mut UiState, audio: Option<&Audio>) {
+/// Starts the next step of a playing combat command once feedback and popup help are idle.
+pub(crate) fn advance_playback(ui: &mut UiState, help_open: bool, audio: Option<&Audio>) {
     if let Some(playback) = ui.playback.as_mut() {
-        let idle = ui.feedback.queue.is_empty() && get_time() >= ui.delay_until;
+        let idle = !help_open && ui.feedback.queue.is_empty() && get_time() >= ui.delay_until;
         match playback.advance(get_time(), idle) {
             crate::combat_playback::Advance::Waiting => {}
             crate::combat_playback::Advance::Step(events) => {
@@ -308,19 +311,24 @@ pub(crate) fn action_label(action: &Action) -> String {
     }
 }
 
-/// Saves, fast-saves or loads; returns true when a session was loaded.
+/// Saves, fast-saves or loads; returns true when a session was loaded. The saved game is the
+/// one named on the command line, the one the last save chose for a fast save, or else the slot
+/// `chosen` in the chooser, none when it was cancelled, which does nothing. Once the file is
+/// chosen, a save, and a load over a game in play, wait for their flash box to show before they
+/// run (`resume_file_action`); a load of a file that holds no saved game is refused at once.
+///
+/// Original: load, save
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn perform_file_action(
     action: Action,
     state: &mut Session,
     content: &Content,
-    assets: &Assets,
     saves: &mut save_files::SaveFiles,
     application: &mut Application,
     ui: &mut UiState,
     audio: Option<&Audio>,
+    mut chosen: Option<PathBuf>,
 ) -> bool {
-    let mut loaded = false;
     let saving = !matches!(action, Action::Load);
     if saving && let Err(refusal) = application.check_scenario_owner(content) {
         ui.failure(refusal);
@@ -328,10 +336,95 @@ pub(crate) fn perform_file_action(
         application.end_after_save = false;
         return false;
     }
-    let title = &assets.menus[&129].items[if saving { 2 } else { 0 }].text;
-    match saves.perform(&action, state, content, |saving, initial| {
-        crate::file_dialog::choose(saving, initial, title)
-    }) {
+    let path = if let Some(path) = &saves.explicit {
+        path.clone()
+    } else if matches!(action, Action::FastSave) && saves.current.is_some() {
+        saves.current.clone().unwrap_or_default()
+    } else if let Some(path) = chosen.take() {
+        path
+    } else {
+        application.quit_after_save = false;
+        application.end_after_save = false;
+        return false;
+    };
+    let information = if path.is_dir() {
+        path.join("Data I1")
+    } else {
+        path.clone()
+    };
+    let in_play = matches!(state.phase, Phase::Exploration | Phase::Combat);
+    if saving || (in_play && information.is_file()) {
+        ui.hold_file(action, path, in_play);
+        return false;
+    }
+    run_file_action(
+        action,
+        path,
+        false,
+        state,
+        content,
+        saves,
+        application,
+        ui,
+        audio,
+    )
+}
+
+/// Runs the save or load held for its flash box; returns true when a session was loaded.
+///
+/// Original: load, save
+pub(crate) fn resume_file_action(
+    pending: crate::feedback::PendingFile,
+    state: &mut Session,
+    content: &Content,
+    saves: &mut save_files::SaveFiles,
+    application: &mut Application,
+    ui: &mut UiState,
+    audio: Option<&Audio>,
+) -> bool {
+    let crate::feedback::PendingFile {
+        action,
+        path,
+        box_raised,
+        ..
+    } = pending;
+    run_file_action(
+        action,
+        path,
+        box_raised,
+        state,
+        content,
+        saves,
+        application,
+        ui,
+        audio,
+    )
+}
+
+/// Saves or loads the chosen `path`, then takes the flash box down when one was raised
+/// (always after a save, and after a load that replaced a game in play). Returns true when
+/// a session was loaded.
+///
+/// Original: load, save
+#[allow(clippy::too_many_arguments)]
+fn run_file_action(
+    action: Action,
+    path: std::path::PathBuf,
+    box_raised: bool,
+    state: &mut Session,
+    content: &Content,
+    saves: &mut save_files::SaveFiles,
+    application: &mut Application,
+    ui: &mut UiState,
+    audio: Option<&Audio>,
+) -> bool {
+    let mut loaded = false;
+    let saving = !matches!(action, Action::Load);
+    let result = saves.perform(&action, state, content, |_, _| Ok(Some(path.clone())));
+    if saving || box_raised {
+        ui.toggle_flash_box(crate::feedback::file_box_down(saving));
+    }
+    match result {
         Ok(true) if saving => {
             if application.end_after_save
                 && let Err(error) =
@@ -349,20 +442,72 @@ pub(crate) fn perform_file_action(
             application.screen = application::Screen::Game;
             reset_after_load(ui, audio);
             loaded = true;
+            finish_load(state, content, application, ui);
         }
         Ok(false) => {}
-        Err(e) => ui.error(e.to_string()),
+        Err(refusal) => refuse_load(refusal, content, application, ui, audio),
     }
     application.quit_after_save = false;
     application.end_after_save = false;
     loaded
 }
 
+/// The steps after a load: the loaded scenario becomes the chosen one and is tested for its owner
+/// resources, then a party holding a warrior of the old format shows the two old-format messages
+/// and the program ends once they are read.
+///
+/// Original: load, bandaid
+pub(crate) fn finish_load(
+    state: &Session,
+    content: &Content,
+    application: &mut Application,
+    ui: &mut UiState,
+) {
+    match application
+        .loaded_scenario(state, content)
+        .and_then(|()| centurions_core::original_save::old_format_messages(state))
+    {
+        Ok(messages) if !messages.is_empty() => {
+            ui.feedback.queue.extend(messages);
+            application.fatal_exit = true;
+        }
+        Ok(_) => {}
+        Err(refusal) => ui.failure(refusal),
+    }
+}
+
+/// Shows why a save or load did not happen. A load refused with warning 69 makes the first
+/// scenario the chosen one; when it lost the party in play, the lost game's presentation is
+/// cleared as after a load.
+///
+/// Original: load
+pub(crate) fn refuse_load(
+    refusal: save_files::Refusal,
+    content: &Content,
+    application: &mut Application,
+    ui: &mut UiState,
+    audio: Option<&Audio>,
+) {
+    let save_files::Refusal { error, failure } = refusal;
+    if let centurions_core::RuleError::RefusedAfterEffects { .. } = error {
+        reset_after_load(ui, audio);
+    }
+    if centurions_core::original_save::scenario_missing(&error) {
+        application.scenario_missing(content);
+    }
+    ui.failure(error);
+    if let Some(failure) = failure {
+        ui.failure(failure);
+    }
+}
+
 /// Clears transient presentation after a session is loaded.
 pub(crate) fn reset_after_load(ui: &mut UiState, audio: Option<&Audio>) {
     ui.selected = 0;
+    ui.combat_view.reset();
     ui.feedback.queue.clear();
     ui.feedback.persistent = None;
+    ui.feedback.box_up = false;
     if let Some(audio) = audio {
         audio.clear_pending();
     }

@@ -150,12 +150,19 @@ pub(crate) fn after_close(
     finish(state, content).map(Some)
 }
 
-/// Finishes a story battle's reward and closes the battle, continuing a death story that waits
-/// on it.
+/// Finishes a story battle's reward and closes the battle, continuing a returning turn story or
+/// a death story that waits on it.
 pub(crate) fn finish(state: &mut Session, content: &Content) -> Result<Vec<Event>, RuleError> {
     state.ordinary_battle_rewards = None;
     state.battle_treasure = 0;
     state.scripted_cleanup = None;
+    if state
+        .turn_dispatch
+        .as_ref()
+        .is_some_and(|frame| frame.returning && frame.at_depth(state))
+    {
+        return super::turn_stories::finish_returning_prepared(state, content);
+    }
     let mut events = finish_prepared_battle_wrapper(state, content)?;
     if state
         .combat_story

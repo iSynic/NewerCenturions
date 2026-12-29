@@ -88,7 +88,7 @@ pub(super) fn finish(state: &mut Session, content: &Content) -> Result<Vec<Event
             .record_mut()
             .set_computer_control(0);
     }
-    select(state, content, events)
+    select(state, content, events, false)
 }
 
 /// getup's scan for the next actor after a round's reduction, once the battle has
@@ -100,7 +100,18 @@ pub(super) fn continue_after_reduction(
     content: &Content,
     events: Vec<Event>,
 ) -> Result<Vec<Event>, RuleError> {
-    select(state, content, events)
+    select(state, content, events, false)
+}
+
+/// Resumes getup right after `emptyque` returns once a child battle inside a
+/// queued death script has torn down the outer combat.
+///
+/// Original: getup
+pub(super) fn resume_after_queue(
+    state: &mut Session,
+    content: &Content,
+) -> Result<Vec<Event>, RuleError> {
+    select(state, content, vec![], true)
 }
 
 /// Scans the battle order for the next body that can act. Spell fields tick, the death queue is
@@ -114,25 +125,32 @@ fn select(
     state: &mut Session,
     content: &Content,
     mut events: Vec<Event>,
+    mut after_queue: bool,
 ) -> Result<Vec<Event>, RuleError> {
     // Ten empty rounds can scan all 110 rows before inactivity ends the battle.
     for _ in 0..1211 {
-        let initiative = &mut state.globals.battle_order;
-        initiative.index = usize::from((initiative.index as u16).wrapping_add(1));
-        let cursor = initiative.index;
-        let battlefield = &mut state.globals.battlefield;
-        battlefield.spell_queue = spells::tick_fields(&battlefield.spell_queue, cursor as i16)?;
-        // With no monsters left, getup returns before clearing field use, emptying the
-        // queue or running the round's work.
-        if !state.globals.kill_counts.has_remaining() {
-            return Ok(events);
-        }
-        battlefield.collide_check = spells::reset_used(&battlefield.collide_check)?;
-        let queued = queue::drain(state, content)?;
-        events.extend(queued.events);
-        if queued.flow == TurnFlow::Terminated {
-            return Ok(events);
-        }
+        let cursor = if after_queue {
+            after_queue = false;
+            state.globals.battle_order.index
+        } else {
+            let initiative = &mut state.globals.battle_order;
+            initiative.index = usize::from((initiative.index as u16).wrapping_add(1));
+            let cursor = initiative.index;
+            let battlefield = &mut state.globals.battlefield;
+            battlefield.spell_queue = spells::tick_fields(&battlefield.spell_queue, cursor as i16)?;
+            // With no monsters left, getup returns before clearing field use, emptying the
+            // queue or running the round's work.
+            if !state.globals.kill_counts.has_remaining() {
+                return Ok(events);
+            }
+            battlefield.collide_check = spells::reset_used(&battlefield.collide_check)?;
+            let queued = queue::drain(state, content)?;
+            events.extend(queued.events);
+            if queued.flow == TurnFlow::Terminated {
+                return Ok(events);
+            }
+            cursor
+        };
         if cursor >= 110 {
             match round::begin(state, content)? {
                 round::Progress::Returned(suffix) | round::Progress::Terminated(suffix) => {
@@ -252,7 +270,7 @@ pub(super) fn resume_enemy(
         .stamina()?
         == 0
     {
-        return select(state, content, vec![]);
+        return select(state, content, vec![], false);
     }
     state.globals.macro_monster = 0;
     let body = state
@@ -261,7 +279,7 @@ pub(super) fn resume_enemy(
         .current(state.globals.monster_up)?;
     let (mut events, skipped) = actor::initialize(state, content, body)?;
     if skipped {
-        return select(state, content, events);
+        return select(state, content, events, false);
     }
     if announce {
         events.extend(started(state, body)?);

@@ -26,6 +26,9 @@ pub struct EquipmentResult {
     pub level_refusal: Option<i16>,
     /// Ordered party-wide writes for the Session caller to apply.
     pub(crate) global_writes: Vec<super::GlobalWrite>,
+    /// Whether the wear took the item's place on the warrior, as it does when the item is worn
+    /// and when it is then refused for want of charge or shield energy.
+    pub(crate) claimed: bool,
 }
 
 impl EquipmentResult {
@@ -92,6 +95,27 @@ pub(crate) fn calculate_weight(warrior: &mut Warrior, content: &Content) -> Resu
             .wrapping_add(ItemDefinition(definition).weight()?);
     }
     warrior.record_mut().set_load(weight);
+    Ok(())
+}
+
+/// Weighs a member's load item by item. Each item's definition is loaded in turn to read its
+/// weights, so the last item carried stays the loaded item; an empty pack leaves the loaded item
+/// as it was.
+///
+/// Original: calcw
+pub(crate) fn weigh(
+    state: &mut crate::Session,
+    content: &Content,
+    member: usize,
+) -> Result<(), RuleError> {
+    let warrior = state
+        .warriors
+        .get_mut(member)
+        .ok_or("weighed member outside the squad")?;
+    calculate_weight(warrior, content)?;
+    if let Some(last) = warrior.inventory()?.last() {
+        state.load_item(content, last.id())?;
+    }
     Ok(())
 }
 
@@ -205,37 +229,39 @@ pub(crate) fn remove_inner(
 }
 
 /// The drop-all-equipment script operation empties a warrior's inventory. Each
-/// slot in turn is removed, worn or not, then slot 0 is dropped with slot 1's
-/// item loaded for the weight; a worn slot 0 reloads its own definition when
-/// removed. Each drop plays sound 655, and a blocked removal warns 145 and
-/// keeps the item. Returns the member and the last item loaded, if any.
+/// slot in turn is removed, worn or not, using the retained current item record,
+/// then slot 0 is dropped with slot 1's item loaded for the weight; a worn slot
+/// 0 reloads its own definition when removed. Each drop plays sound 655, and a
+/// blocked removal warns 145 and keeps the item. Returns the member and the
+/// last item loaded, if any.
 ///
 /// Original: newland, removeitem, dropitem
 pub(crate) fn drop_all(
     warrior: &Warrior,
     content: &Content,
     mission: &OpeningMission,
+    inventory_record: &InventoryRecord,
     events: &mut Vec<crate::Event>,
 ) -> Result<(Warrior, Option<i16>, Vec<super::GlobalWrite>), RuleError> {
     let mut warrior = warrior.clone();
     let mut loaded = None;
     let mut globals = vec![];
     let mut remove = |warrior: &mut Warrior, slot: usize, events: &mut Vec<crate::Event>| {
-        let record = warrior.record().inventory_slot(slot);
+        let id = warrior.record().inventory_slot(slot).id();
         let removed = crate::editor_items::silent_fit(
             warrior,
             content,
             slot,
             Fit::Remove,
             Force::Checked,
-            &record,
+            inventory_record,
         )?;
         *warrior = removed.warrior;
         globals.extend(removed.global_writes);
         events.extend(removed.warnings.iter().map(|&index| {
             crate::Event::Feedback(crate::feedback::GameFeedback::Warning { index })
         }));
-        Ok::<_, RuleError>((record.id(), removed.warnings.is_empty()))
+        Ok::<_, RuleError>((id, removed.warnings.is_empty()))
     };
     for index in 0.. {
         let count = InventorySlots(&warrior.bytes).count()?;
@@ -286,7 +312,7 @@ pub(crate) fn drop(
         .get(slot)
         .cloned()
         .ok_or("drop slot missing")?;
-    drop_record(warrior, slot, &item, content, mission, false)
+    drop_record(warrior, slot, &item, content, mission, None)
 }
 
 /// Drops the item in a slot, taking it off first without the usual refusal when it is worn.
@@ -297,9 +323,17 @@ pub(crate) fn force_drop(
     slot: usize,
     content: &Content,
     mission: &OpeningMission,
+    inventory_record: &InventoryRecord,
 ) -> Result<Vec<super::GlobalWrite>, RuleError> {
     let item = InventorySlots(&warrior.bytes).slot(slot)?;
-    drop_record(warrior, slot, &item, content, mission, true)
+    drop_record(
+        warrior,
+        slot,
+        &item,
+        content,
+        mission,
+        Some(inventory_record),
+    )
 }
 
 /// Drops an item weighed by the definition its caller loaded. A worn slot's
@@ -339,7 +373,7 @@ pub(crate) fn drop_loaded(
     }
     let mut item = InventorySlots(&warrior.bytes).slot(slot)?;
     item.0[..2].copy_from_slice(&weighed.to_be_bytes());
-    globals.extend(drop_record(warrior, slot, &item, content, mission, false)?);
+    globals.extend(drop_record(warrior, slot, &item, content, mission, None)?);
     Ok((weighed, globals))
 }
 
@@ -350,15 +384,21 @@ pub(super) fn drop_record(
     item: &InventoryRecord,
     content: &Content,
     mission: &OpeningMission,
-    forced: bool,
+    forced_record: Option<&InventoryRecord>,
 ) -> Result<Vec<super::GlobalWrite>, RuleError> {
     let mut globals = vec![];
     if item.equipped() != 0 {
-        if forced {
-            let (removed, _, writes) =
-                crate::editor_items::equipment_record_forced(warrior, content, slot)?;
-            *warrior = removed;
-            globals = writes;
+        if let Some(record) = forced_record {
+            let removed = crate::editor_items::silent_fit(
+                warrior,
+                content,
+                slot,
+                Fit::Remove,
+                Force::Forced,
+                record,
+            )?;
+            *warrior = removed.warrior;
+            globals = removed.global_writes;
         } else {
             globals = remove_inner(warrior, slot, content, mission)?;
         }
@@ -385,16 +425,16 @@ pub fn wear(
     slot: usize,
     in_combat: bool,
 ) -> Result<EquipmentResult, RuleError> {
-    wear_silently(warrior, content, mission, slot, in_combat, None)
+    wear_silently(warrior, content, mission, slot, in_combat, None, true)
 }
 
 /// Wears the item in a slot, using the caller's retained item record in place of the slot's own
 /// when given. The sounds are the ones the player hears, including the warning sound of the level
 /// message. A warrior who cannot use the item is refused with warning 29, then an item of a
 /// class above 23 with warning 48, then a warrior below the item's required level with the level
-/// message. On success the item's own sound plays, or its impact sound when it has none. A
-/// computer-controlled warrior in a battle is told nothing and hears nothing. Returns the
-/// warrior, sounds, warnings and party-wide writes.
+/// message. On success the item's own sound plays, or its impact sound when it has none. A wear
+/// the caller asks to keep quiet, and a computer-controlled warrior's wear in a battle, is told
+/// nothing and hears nothing. Returns the warrior, sounds, warnings and party-wide writes.
 ///
 /// Original: wear
 pub(super) fn wear_silently(
@@ -404,6 +444,7 @@ pub(super) fn wear_silently(
     slot: usize,
     in_combat: bool,
     inventory_record: Option<&InventoryRecord>,
+    emit: bool,
 ) -> Result<EquipmentResult, RuleError> {
     let item = warrior
         .inventory()?
@@ -419,10 +460,41 @@ pub(super) fn wear_silently(
             record: inventory_record.cloned(),
             level_refusal: None,
             global_writes: vec![],
+            claimed: false,
         });
     }
+    wear_slot(
+        warrior,
+        content,
+        mission,
+        slot,
+        in_combat,
+        inventory_record,
+        emit,
+    )
+}
+
+/// Wears the item in a slot as wear does, whether or not it is already worn: a worn item's class
+/// place is taken, so wear's search for the worn item of that class takes it off first and the
+/// item is worn again.
+///
+/// Original: wear
+pub(super) fn wear_slot(
+    warrior: &Warrior,
+    content: &Content,
+    mission: &OpeningMission,
+    slot: usize,
+    in_combat: bool,
+    inventory_record: Option<&InventoryRecord>,
+    emit: bool,
+) -> Result<EquipmentResult, RuleError> {
+    let item = warrior
+        .inventory()?
+        .get(slot)
+        .cloned()
+        .ok_or_else(|| RuleError::Invalid("equipment slot missing".into()))?;
     let definition = item_definition(content, item.id())?;
-    let announce = !(in_combat && warrior.record().computer_control()? != 0);
+    let announce = emit && !(in_combat && warrior.record().computer_control()? != 0);
     let mut result = EquipmentResult {
         warrior: warrior.clone(),
         changed: false,
@@ -431,6 +503,7 @@ pub(super) fn wear_silently(
         record: inventory_record.cloned(),
         level_refusal: None,
         global_writes: vec![],
+        claimed: false,
     };
     if !can_use(warrior, definition, mission)? {
         if announce {
@@ -448,6 +521,10 @@ pub(super) fn wear_silently(
         inventory_record.unwrap_or(&item),
     )?;
     result.warrior = worn.warrior;
+    result.claimed = worn
+        .warnings
+        .iter()
+        .any(|warning| matches!(warning, 7 | 144));
     if announce {
         result.warnings = worn.warnings;
         result.level_refusal = worn.level_refusal;
@@ -467,6 +544,7 @@ pub(super) fn wear_silently(
         result.warrior.record_mut().set_action_points(ap);
     }
     result.changed = true;
+    result.claimed = true;
     if announce {
         let definition = ItemDefinition(definition);
         let sound = if definition.sound()? != 0 {
@@ -518,6 +596,7 @@ pub(super) fn remove_silently(
             record: inventory_record.cloned(),
             level_refusal: None,
             global_writes: vec![],
+            claimed: false,
         });
     }
     let mut result = EquipmentResult {
@@ -528,6 +607,7 @@ pub(super) fn remove_silently(
         record: inventory_record.cloned(),
         level_refusal: None,
         global_writes: vec![],
+        claimed: false,
     };
     if let Some(record) = inventory_record {
         let removed = crate::editor_items::silent_fit(

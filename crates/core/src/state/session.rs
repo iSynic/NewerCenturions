@@ -179,6 +179,13 @@ pub struct Session {
     pub library_random_seed: u32,
     #[serde(default)]
     pub library_random_draws: u64,
+    /// The squad member a story text's picked-member token stands for; -1 until a text after a
+    /// party pick chooses one.
+    #[serde(
+        default = "crate::story::text::no_named_member",
+        skip_serializing_if = "crate::story::text::named_member_unset"
+    )]
+    pub named_member: i16,
 }
 
 /// The player's choices that change how a command plays out: automatic refitting, message sounds,

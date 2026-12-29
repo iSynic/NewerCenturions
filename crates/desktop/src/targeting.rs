@@ -1,4 +1,4 @@
-//! Choosing targets on the map and in the portrait strip, as spelltargets,
+//! Choosing targets on the map and in the portrait strip, as combatchoice's target loop,
 //! showtargets and getchoice do.
 use crate::{
     assets::Assets,
@@ -19,16 +19,13 @@ pub struct Targeting {
     pub estimate_target: Option<i16>,
     pub estimate: std::cell::RefCell<Option<EstimateCache>>,
     pub medical_cancel: bool,
-    /// The view cell last chosen while targeting, counted from the view's top left, which the
-    /// cast rectangle's facing icon and the firearm's turned icon point at; it starts at the
-    /// view's top left cell and is not moved when the view scrolls.
+    /// The view cell under the pointer as the target loop last read it, counted from the view's
+    /// top left: the target key picks it, the range readout measures to it, and the cast
+    /// rectangle's facing icon and the firearm's turned icon point at it. It starts at the view's
+    /// top left cell and is not moved when the view scrolls.
     pub cursor: (i16, i16),
     /// The warrior whose turn it last was: the facing icon points away from his cell.
     pub actor: i16,
-    /// The view cell under the pointer as the target loop last read it, counted from the view's
-    /// top left, which the range readout measures; it starts at the view's top left cell and is
-    /// not moved when the view scrolls.
-    pub hover: (i16, i16),
     /// The colour cursor the range readout last chose, taken when the pointer is drawn.
     pub count_cursor: std::cell::Cell<Option<i16>>,
 }
@@ -39,6 +36,18 @@ const READOUT_SIZE: u16 = 17;
 const READOUT_BASELINE: f32 = 573.;
 const DISTANCE_LEFT: f32 = 640.;
 const MAXIMUM_LEFT: f32 = 765.;
+/// The box erased with the window's background before the distance is drawn.
+const DISTANCE_BOX: Rect = Rect::new(639., 555., 25., 20.);
+
+/// The target loop's buttons on the targeting panel. A click on one, or its key, presses it.
+const ABORT: Rect = Rect::new(578., 457., 46., 15.);
+const DONE: Rect = Rect::new(631., 457., 46., 15.);
+const CLEAR: Rect = Rect::new(631., 478., 46., 15.);
+const NEXT: Rect = Rect::new(526., 499., 46., 15.);
+const PREVIOUS: Rect = Rect::new(578., 499., 46., 15.);
+const CENTER: Rect = Rect::new(631., 499., 46., 15.);
+const FEWER: Rect = Rect::new(730., 525., 28., 7.);
+const MORE: Rect = Rect::new(765., 525., 28., 7.);
 
 /// Whether the player is choosing targets: for a firearm, a scan, bandaging or
 /// a medical item.
@@ -90,7 +99,7 @@ pub fn aim_offset(state: &Session, ui: &UiState) -> (i16, i16) {
     (x.wrapping_sub(actor.0), y.wrapping_sub(actor.1))
 }
 
-/// The action Escape stands for while choosing targets.
+/// The action the abort key and the Abort button stand for while choosing targets.
 fn cancellation(state: &Session, ui: &UiState) -> Action {
     if state.medical_continuation.is_some() || state.psi_selection.is_some() {
         Action::MedicalCancel
@@ -182,8 +191,78 @@ fn map_action(
     None
 }
 
-/// Handles targeting: the hit estimate under the pointer, the plus and minus keys, Return or
-/// Space to finish choosing and fire, Escape to cancel, and clicks on the map and controls.
+/// Whether `key` was struck without Shift, so that it types its lower-case character.
+fn plain(key: KeyCode) -> bool {
+    is_key_pressed(key) && !is_key_down(KeyCode::LeftShift) && !is_key_down(KeyCode::RightShift)
+}
+
+/// The panel button a key presses in the target loop: a for Abort, Space or Enter for Done, w for
+/// Clear, n for Next, p for Previous, c for Center, and minus and plus (or the keypad's) for the
+/// quantity buttons.
+///
+/// Original: combatchoice
+fn pressed_button() -> Option<Rect> {
+    [
+        (plain(KeyCode::A), ABORT),
+        (
+            is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::KpEnter),
+            DONE,
+        ),
+        (plain(KeyCode::W), CLEAR),
+        (plain(KeyCode::N), NEXT),
+        (plain(KeyCode::P), PREVIOUS),
+        (plain(KeyCode::C), CENTER),
+        (
+            plain(KeyCode::Minus) || is_key_pressed(KeyCode::KpSubtract),
+            FEWER,
+        ),
+        (
+            plain(KeyCode::Equal) || is_key_pressed(KeyCode::KpAdd),
+            MORE,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(pressed, button)| pressed.then_some(button))
+}
+
+/// The step an arrow key or a number-pad key scrolls the view by in the target loop.
+///
+/// Original: combatchoice
+fn scroll_step() -> Option<(i16, i16)> {
+    [
+        (KeyCode::Up, (0, -1)),
+        (KeyCode::Kp8, (0, -1)),
+        (KeyCode::Down, (0, 1)),
+        (KeyCode::Kp2, (0, 1)),
+        (KeyCode::Left, (-1, 0)),
+        (KeyCode::Kp4, (-1, 0)),
+        (KeyCode::Right, (1, 0)),
+        (KeyCode::Kp6, (1, 0)),
+        (KeyCode::Kp7, (-1, -1)),
+        (KeyCode::Kp9, (1, -1)),
+        (KeyCode::Kp1, (-1, 1)),
+        (KeyCode::Kp3, (1, 1)),
+    ]
+    .into_iter()
+    .find_map(|(key, step)| is_key_pressed(key).then_some(step))
+}
+
+/// Whether Return turns the shape being aimed: the attack packet's rotation byte is set.
+///
+/// Original: combatchoice
+fn turns(state: &Session, content: &Content, ui: &UiState) -> bool {
+    packet(state, content, ui).is_some_and(|(packet, _)| packet.get(7).is_some_and(|b| *b != 0))
+}
+
+/// Handles targeting. The party member pickers of an outdoor cast and of Stop Bleeding take the
+/// abort key, Space to finish an outdoor cast with a spell in effect, and clicks on their
+/// portraits. The battle's target loop reads the pointer's cell every pass for the target key,
+/// the range readout and the hit estimate; its keys press the panel buttons, t picks the
+/// pointer's cell, r reveals friends, Return turns the shape, and the arrows and number pad
+/// scroll the view a cell. A click on a button presses it and a click on the map centres the
+/// view on that cell. Escape does nothing.
+///
+/// Original: combatchoice, getchoice
 pub fn input(
     state: &Session,
     content: &Content,
@@ -194,97 +273,85 @@ pub fn input(
     if let Some(actor) = crate::acting::active_warrior(state) {
         ui.targeting.actor = actor;
     }
-    if state.combat.is_some()
-        && let Some(point) = pointer
-    {
-        ui.targeting.hover = view_cell(point, ui.large_field());
-    }
-    if !ui.targeting.medical_cancel
-        && state.combat.is_some()
-        && (state.psi_selection.is_some()
-            || state.medical_continuation.is_some()
-            || matches!(
-                ui.inspection,
-                Some(Inspection::FireTargets | Inspection::PsiTargets)
-            ))
-    {
-        if let Some(pointer) = pointer.filter(|point| ui.field_window().contains(*point))
-            && let Some(point) = crate::combat_controls::map_position(state, ui, pointer)
-        {
-            ui.targeting.estimate_target = body_at(state, point);
-        }
-        if is_key_pressed(KeyCode::Equal) || is_key_pressed(KeyCode::KpAdd) {
-            return Some(Action::TargetQuantity(true));
-        }
-        if is_key_pressed(KeyCode::Minus) || is_key_pressed(KeyCode::KpSubtract) {
-            return Some(Action::TargetQuantity(false));
-        }
-    }
-    if ui.inspection == Some(Inspection::PsiTargets) {
-        ui.psi.preview = pointer
-            .filter(|point| ui.field_window().contains(*point))
-            .and_then(|point| crate::combat_controls::map_position(state, ui, point));
-        if is_key_pressed(KeyCode::Enter)
-            && let Some((spell, _)) = ui.psi.choice
-            && let Some(attacks) = state
-                .exploration
-                .as_ref()
-                .and_then(|position| content.map(position.map))
-                .and_then(|map| map.combat.as_ref())
-                .map(|combat| &combat.attacks)
-            && centurions_core::combat::spells::load_packet(attacks, spell)
-                .is_ok_and(|packet| packet[7] != 0)
-        {
-            return Some(Action::RotatePsi);
-        }
+    let clicked = pointer.filter(|_| is_mouse_button_pressed(MouseButton::Left));
+    if let Some(control) = clicked.and_then(|point| crate::presentation::topmost(controls, point)) {
+        return control.enabled.then(|| control.action.clone());
     }
     if ui.targeting.medical_cancel {
-        // The abort question answers to y and n; Escape does not close it.
-        if let Some(answer) = crate::story_dialogs::typed_answer(b'y', b'n') {
-            let (yes, no) = abort_answers(state);
-            return Some(if answer { yes } else { no });
-        }
-    } else if is_key_pressed(KeyCode::Escape)
-        || state.outdoor_psi.is_some() && is_key_pressed(KeyCode::A)
-    {
-        return Some(cancellation(state, ui));
+        // The abort question answers to y and n.
+        let answer = crate::story_dialogs::typed_answer(b'y', b'n')?;
+        let (yes, no) = abort_answers(state);
+        return Some(if answer { yes } else { no });
     }
-    if !ui.targeting.medical_cancel
-        && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space))
-    {
-        if state
-            .psi_selection
-            .as_ref()
-            .is_some_and(|pending| !pending.targets.is_empty())
-        {
-            return Some(Action::Command(Command::FirePsiSelection));
+    if state.outdoor_psi.is_some() || ui.inspection == Some(Inspection::Bandage) {
+        if plain(KeyCode::A) {
+            return Some(cancellation(state, ui));
         }
-        if state
-            .combat
-            .as_ref()
-            .is_some_and(|c| c.firearm_selection.is_some())
-        {
-            return Some(Action::Command(Command::FireSelectedTargets));
-        }
-        if centurions_core::outdoor_psi::can_finish(state) {
-            return Some(Action::Command(Command::FinishOutdoorPsi));
-        }
+        return (is_key_pressed(KeyCode::Space) && centurions_core::outdoor_psi::can_finish(state))
+            .then_some(Action::Command(Command::FinishOutdoorPsi));
     }
-    if is_mouse_button_pressed(MouseButton::Left)
-        && let Some(pointer) = pointer
-    {
-        if let Some(control) = crate::presentation::topmost(controls, pointer) {
-            return control.enabled.then(|| control.action.clone());
-        }
-        if !ui.targeting.medical_cancel
-            && ui.field_window().contains(pointer)
-            && let Some(point) = crate::combat_controls::map_position(state, ui, pointer)
-        {
-            ui.targeting.cursor = view_cell(pointer, ui.large_field());
-            return map_action(state, content, ui, point);
-        }
+    state.combat.as_ref()?;
+    if let Some(point) = pointer {
+        ui.targeting.cursor = view_cell(point, ui.large_field());
     }
-    None
+    let pointed = pointer
+        .filter(|point| ui.field_window().contains(*point))
+        .and_then(|point| crate::combat_controls::map_position(state, ui, point));
+    if let Some(point) = pointed {
+        ui.targeting.estimate_target = body_at(state, point);
+    }
+    if ui.inspection == Some(Inspection::PsiTargets) {
+        ui.psi.preview = pointed;
+    }
+    if let Some(button) = pressed_button() {
+        let centre = vec2(button.x + button.w / 2., button.y + button.h / 2.);
+        return crate::presentation::topmost(controls, centre)
+            .filter(|control| control.enabled)
+            .map(|control| control.action.clone());
+    }
+    if plain(KeyCode::T) {
+        let cell = map_cell(state, ui, ui.targeting.cursor);
+        return map_action(state, content, ui, cell);
+    }
+    if plain(KeyCode::R) {
+        return Some(Action::CombatView(
+            crate::combat_controls::ViewAction::Reveal,
+        ));
+    }
+    if is_key_pressed(KeyCode::Enter) {
+        return turns(state, content, ui).then_some(Action::RotatePsi);
+    }
+    let centre = if ui.large_field() { 7 } else { 5 };
+    if let Some((dx, dy)) = scroll_step() {
+        let (x, y) = map_cell(state, ui, (centre + dx, centre + dy));
+        return Some(Action::PanCombat(x, y));
+    }
+    clicked
+        .filter(|point| ui.field_window().contains(*point))
+        .and_then(|point| crate::combat_controls::map_position(state, ui, point))
+        .map(|(x, y)| Action::PanCombat(x, y))
+}
+
+/// The attack packet being aimed and its spell identity: the power's own packet while a Psi power
+/// chosen from the scan menu is aimed, otherwise the battle's loaded packet.
+fn packet(state: &Session, content: &Content, ui: &UiState) -> Option<(Vec<u8>, [i16; 3])> {
+    let combat = state.combat.as_ref()?;
+    match ui.psi.choice {
+        Some((spell, _)) if ui.inspection == Some(Inspection::PsiTargets) => {
+            let attacks = &state
+                .exploration
+                .as_ref()
+                .and_then(|position| content.map(position.map))?
+                .combat
+                .as_ref()?
+                .attacks;
+            Some((
+                centurions_core::combat::spells::load_packet(attacks, spell).ok()?,
+                [spell / 1000 - 1, spell % 1000 / 100 - 1, spell % 100 - 1],
+            ))
+        }
+        _ => Some((combat.spell_info.clone(), combat.cast_identity)),
+    }
 }
 
 /// combatchoice's showspellinfo for the chosen spell, item or firearm, shown
@@ -296,23 +363,7 @@ fn spell_info(
     ui: &UiState,
     power: i16,
 ) -> Option<centurions_core::SpellInfo> {
-    let combat = state.combat.as_ref()?;
-    let (packet, identity) = match ui.psi.choice {
-        Some((spell, _)) if ui.inspection == Some(Inspection::PsiTargets) => {
-            let attacks = &state
-                .exploration
-                .as_ref()
-                .and_then(|position| content.map(position.map))?
-                .combat
-                .as_ref()?
-                .attacks;
-            (
-                centurions_core::combat::spells::load_packet(attacks, spell).ok()?,
-                [spell / 1000 - 1, spell % 1000 / 100 - 1, spell % 100 - 1],
-            )
-        }
-        _ => (combat.spell_info.clone(), combat.cast_identity),
-    };
+    let (packet, identity) = packet(state, content, ui)?;
     let loaded = &state.globals.loaded_items;
     Some(centurions_core::SpellInfo::new(
         &packet,
@@ -350,8 +401,9 @@ fn aim_icon(state: &Session, ui: &UiState, info: &centurions_core::SpellInfo) ->
     )
 }
 
-/// Draws the distance to the cell under the pointer, red beyond the power's reach and yellow
-/// within it, and the power's reach in green; the cursor counts the targets still to pick.
+/// Draws the distance to the cell under the pointer over a box erased with the window's
+/// background, red beyond the power's reach and yellow within it, and the power's reach in green;
+/// the cursor counts the targets still to pick.
 ///
 /// Original: updatespell
 fn draw_readout(state: &Session, content: &Content, assets: &Assets, ui: &UiState) {
@@ -363,10 +415,15 @@ fn draw_readout(state: &Session, content: &Content, assets: &Assets, ui: &UiStat
         state,
         content,
         choice,
-        map_cell(state, ui, ui.targeting.hover),
+        map_cell(state, ui, ui.targeting.cursor),
     ) else {
         return;
     };
+    crate::assets::fill_pattern(
+        &assets.movie_background,
+        DISTANCE_BOX,
+        vec2(0., layout::MENU_BAR),
+    );
     let distance = if readout.beyond_maximum() {
         layout::RED_COLOR
     } else {
@@ -558,9 +615,9 @@ pub fn draw(
     }
     assets.panel(145, Rect::new(468., 449., 332., 89.));
     draw_estimate(state, content, assets, ui);
-    for (x, increase) in [(730., false), (765., true)] {
+    for (rect, increase) in [(FEWER, false), (MORE, true)] {
         controls.push(Control {
-            rect: Rect::new(x, 528., 28., 7.),
+            rect,
             enabled: true,
             action: Action::TargetQuantity(increase),
         });
@@ -593,33 +650,20 @@ pub fn draw(
             .as_ref()
             .is_some_and(|c| c.firearm_selection.is_some());
     for (rect, enabled, action) in [
+        (DONE, finish_enabled, Action::Command(finish)),
+        (ABORT, true, cancellation(state, ui)),
         (
-            Rect::new(526., 456., 50., 18.),
-            finish_enabled,
-            Action::Command(finish.clone()),
-        ),
-        (
-            Rect::new(632., 456., 47., 18.),
-            finish_enabled,
-            Action::Command(finish),
-        ),
-        (
-            Rect::new(579., 456., 48., 18.),
-            true,
-            cancellation(state, ui),
-        ),
-        (
-            Rect::new(526., 496., 43., 18.),
+            NEXT,
             true,
             Action::CombatView(crate::combat_controls::ViewAction::Next),
         ),
         (
-            Rect::new(572., 496., 56., 18.),
+            PREVIOUS,
             true,
             Action::CombatView(crate::combat_controls::ViewAction::Previous),
         ),
         (
-            Rect::new(632., 496., 47., 18.),
+            CENTER,
             true,
             Action::CombatView(crate::combat_controls::ViewAction::Center),
         ),
@@ -636,14 +680,14 @@ pub fn draw(
         .is_some_and(|c| c.firearm_selection.is_some())
     {
         controls.push(Control {
-            rect: Rect::new(632., 476., 47., 18.),
+            rect: CLEAR,
             enabled: true,
             action: Action::Command(Command::CancelFireTargets),
         });
     }
     if state.psi_selection.is_some() {
         controls.push(Control {
-            rect: Rect::new(632., 476., 47., 18.),
+            rect: CLEAR,
             enabled: finish_enabled,
             action: Action::Command(Command::ClearPsiTargets),
         });

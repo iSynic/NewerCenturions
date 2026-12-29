@@ -31,8 +31,10 @@ pub fn party_psi(
             power,
         },
     )?;
-    // The menu cast marks a spell in effect; a global (mode 7) spell clears it again.
+    // The menu cast marks a spell in effect, chosen from the scan menu; a global (mode 7) spell
+    // clears the first mark again.
     state.globals.in_spell = 1;
+    state.globals.memory_spell = 1;
     begin_cast(state, content, warrior, spell, power, result)
 }
 
@@ -86,6 +88,8 @@ pub(super) fn begin_cast(
     });
     let selection_limit = if packet[1] == 0 { power } else { 1 };
     if matches!(packet[1], 0 | 1) && selection_limit < state.warriors.len() as i16 {
+        // Choosing members forgets the member the picked-member token last named.
+        state.named_member = crate::story::text::no_named_member();
         state.outdoor_psi = Some(crate::outdoor_psi::Selection {
             actor: warrior,
             spell,

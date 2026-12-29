@@ -1,6 +1,6 @@
 //! Script operations that change the party, its members and their gear.
 use super::super::{present_treasure, present_treasure_record};
-use super::{ExtraIndex, Operation, ScriptStep, load_extra};
+use super::{Operation, ScriptStep, load_extra};
 use crate::combat::spells::RestrictionMemoryView;
 use crate::{
     Event, Presentation, RuleError, Session, story, story_allies, story_inventory, story_party,
@@ -31,7 +31,7 @@ pub(super) fn execute(
             let extra = &load_extra(
                 &mut state.globals,
                 map,
-                ExtraIndex::Magnitude(parameter),
+                parameter,
                 Some("story combat tables missing"),
             )?;
             state.warriors =
@@ -58,7 +58,8 @@ pub(super) fn execute(
             }
         }
         Operation::Shop => {
-            if crate::shop::visit(state, content, parameter)? {
+            if let Some(opened) = crate::shop::visit(state, content, parameter)? {
+                effects.extend(opened);
                 effects.push(Event::StoryPresented);
                 return Ok(ScriptStep::Pause);
             }
@@ -67,7 +68,7 @@ pub(super) fn execute(
             let extra = &load_extra(
                 &mut state.globals,
                 map,
-                ExtraIndex::Magnitude(parameter),
+                parameter,
                 Some("clinic extra records missing"),
             )?;
             let clinic = ClinicExtra(extra);
@@ -79,7 +80,7 @@ pub(super) fn execute(
                 effects.push(Event::Sound { resource_id: sound });
             }
             if text != 0 {
-                let text_body = super::super::dialogue(map, &state.warriors, text)?;
+                let text_body = map.dialogue(text)?;
                 state.exploration.as_mut().unwrap().presentation =
                     Some(Presentation::ClinicEntry { percent });
                 effects.push(Event::Message {
@@ -119,12 +120,7 @@ pub(super) fn execute(
             }
         }
         Operation::SelectedHealth | Operation::PartyHealth => {
-            let extra = &load_extra(
-                &mut state.globals,
-                map,
-                ExtraIndex::Magnitude(parameter),
-                None,
-            )?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             let context = crate::story::health::reselected_context(
                 state.char_select_new,
                 &state.globals.health_context,
@@ -193,12 +189,7 @@ pub(super) fn execute(
             }
         }
         Operation::FilterParty => {
-            let extra = &load_extra(
-                &mut state.globals,
-                map,
-                ExtraIndex::Magnitude(parameter),
-                None,
-            )?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             let memory = RestrictionMemoryView::ordinary_startup(
                 &map.item_cache,
                 crate::combat::spells::loaded_item_restriction(&state.globals.loaded_items)?,
@@ -218,7 +209,7 @@ pub(super) fn execute(
             let extra = &load_extra(
                 &mut state.globals,
                 map,
-                ExtraIndex::Magnitude(parameter),
+                parameter,
                 Some("script extra records unavailable"),
             )?;
             let restrictions = RecoveryRestrictions::decode(extra);
@@ -227,19 +218,20 @@ pub(super) fn execute(
             state.energy_recovery_disabled = restrictions.energy;
         }
         Operation::ChangeFatigue => {
-            let extra = &load_extra(
-                &mut state.globals,
-                map,
-                ExtraIndex::Magnitude(parameter),
-                None,
-            )?;
-            // Keeping the fatigue leaves it exactly as stored, without the clamp.
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
+            // Keeping the fatigue leaves it exactly as stored, without the clamp; during a battle
+            // the new value is not held in range either.
+            let in_battle = state.phase == crate::Phase::Combat;
             match FatigueChange::decode(extra)? {
-                FatigueChange::Set(value) => position.fatigue = crate::time::hold_fatigue(value),
+                FatigueChange::Set(value) => {
+                    position.fatigue = crate::time::settle_fatigue(value, in_battle)
+                }
                 // Divides first, then multiplies with 16-bit wrapping.
                 FatigueChange::Percent(percent) => {
-                    position.fatigue =
-                        crate::time::hold_fatigue((percent / 100).wrapping_mul(position.fatigue));
+                    position.fatigue = crate::time::settle_fatigue(
+                        (percent / 100).wrapping_mul(position.fatigue),
+                        in_battle,
+                    );
                 }
                 FatigueChange::Keep => {}
             }
@@ -292,22 +284,23 @@ pub(super) fn execute(
             let replacement = EventHeaderTable(&position.event_headers).record(slot)?;
             StoryRecordMut(&mut script.record).copy_actions_and_byte40(replacement);
             script.cursor = 0;
+            // The copied actions still depend on the running event's own chance.
+            let chance = i16::from(script.record[7] as i8);
+            if chance < 1 || state.random.bound(100) > chance {
+                effects.extend(super::super::abandon_script(state, content)?);
+                return Ok(ScriptStep::Pause);
+            }
         }
         Operation::ReplaceScript => {
             let replacement = map.script(parameter)?;
             script.restart_from(&replacement);
         }
         Operation::LimitedShopOrTreasure => {
-            let extra = &load_extra(
-                &mut state.globals,
-                map,
-                ExtraIndex::Magnitude(parameter),
-                None,
-            )?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             let limited = LimitedTreasureExtra(extra);
             let id = limited.treasure()?;
             if id <= 0 {
-                crate::shop::visit_restricted(state, content, extra)?;
+                effects.extend(crate::shop::visit_restricted(state, content, extra)?);
                 effects.push(Event::StoryPresented);
             } else {
                 state.loot_limit = if limited.limit_mode()?.wrapping_add(1) != 0 {
@@ -315,8 +308,12 @@ pub(super) fn execute(
                 } else {
                     None
                 };
-                // The count is kept even for a treasure without a limit.
+                // The count is kept even for a treasure without a limit, and the limit mode
+                // (stored one higher) takes the place of the shop's enhancement.
                 state.globals.limited_stock = limited.limit()?;
+                if let Some(access) = state.shop_access.as_mut() {
+                    access.enhancement = limited.limit_mode()?.wrapping_add(1);
+                }
                 effects.extend(present_treasure(state, content, id)?);
             }
             return Ok(ScriptStep::Pause);
@@ -325,7 +322,7 @@ pub(super) fn execute(
         // for members chosen by e1 (all, picked, stamina above -10) with sound e4,
         // the portrait effect and showresults code e2 + 1.
         Operation::GiveCondition => {
-            let extra = &load_extra(&mut state.globals, map, ExtraIndex::Signed(parameter), None)?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             story_party::give_condition(
                 &mut state.warriors,
                 &state.globals.party_track,
@@ -335,7 +332,7 @@ pub(super) fn execute(
         }
         // Clears the picks, then picks members by trait.
         Operation::PickByTrait => {
-            let extra = &load_extra(&mut state.globals, map, ExtraIndex::Signed(parameter), None)?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             state.globals.party_track = story_party::pick_by_trait(
                 &state.warriors,
                 PickByTraitExtra(extra),
@@ -344,14 +341,14 @@ pub(super) fn execute(
             )?;
         }
         Operation::PickByCaste => {
-            let extra = &load_extra(&mut state.globals, map, ExtraIndex::Signed(parameter), None)?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             state.globals.party_track =
                 story_party::pick_by_caste(&state.warriors, PickByCasteExtra(extra))?;
         }
         // Clears the carried credits of every member, or of picked members when e2
         // is set; the wealth type e1 is not read.
         Operation::DropMemberCredits => {
-            let extra = &load_extra(&mut state.globals, map, ExtraIndex::Signed(parameter), None)?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             let picked_only = DropCreditsExtra(extra).picked_only()?;
             for (member, warrior) in state.warriors.iter_mut().enumerate() {
                 if !picked_only || state.globals.party_track[member] != 0 {
@@ -360,7 +357,7 @@ pub(super) fn execute(
             }
         }
         Operation::TakeVictoryPoints => {
-            let extra = &load_extra(&mut state.globals, map, ExtraIndex::Signed(parameter), None)?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             story_party::take_victory_points(
                 &mut state.warriors,
                 &state.globals.party_track,
@@ -374,8 +371,13 @@ pub(super) fn execute(
             let mut loaded = None;
             let mut globals = vec![];
             for warrior in &mut warriors {
-                let (emptied, last, writes) =
-                    crate::equipment::drop_all(warrior, content, map, effects)?;
+                let (emptied, last, writes) = crate::equipment::drop_all(
+                    warrior,
+                    content,
+                    map,
+                    &state.globals.inventory_record,
+                    effects,
+                )?;
                 *warrior = emptied;
                 loaded = last.or(loaded);
                 globals.extend(writes);
@@ -387,11 +389,11 @@ pub(super) fn execute(
             }
         }
         Operation::AlterShop => {
-            let extra = &load_extra(&mut state.globals, map, ExtraIndex::Signed(parameter), None)?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             crate::shop::alter(state, content, extra)?;
         }
         Operation::RandomTreasure => {
-            let extra = &load_extra(&mut state.globals, map, ExtraIndex::Signed(parameter), None)?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             let (count, record) = crate::story::treasure::random_items(
                 &mut state.random,
                 RandomTreasureExtra(extra),
@@ -421,7 +423,7 @@ pub(super) fn execute(
             return Ok(ScriptStep::Pause);
         }
         Operation::ConsumePartyItems => {
-            let extra = &load_extra(&mut state.globals, map, ExtraIndex::Signed(parameter), None)?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             let tables = map.combat.as_ref().ok_or("story combat tables missing")?;
             let consumed = story_inventory::consume_party_items_with_record(
                 &state.warriors,

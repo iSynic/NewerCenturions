@@ -48,11 +48,18 @@ impl IconPicker {
         }
     }
     /// Draws the picker: the page of icons with its labels, the title, and the icon chosen so far.
+    /// Every cell of the page takes a click, an empty one as well.
     ///
     /// Original: iconpicture
     pub fn draw(&self, preferences: &Preferences, assets: &Assets, controls: &mut Vec<Control>) {
         let origin = picker::ORIGIN;
-        draw_rectangle(origin.x, origin.y, 640., 460., BLACK);
+        let background = assets
+            .dialog_backgrounds
+            .get(&170)
+            .copied()
+            .unwrap_or(Color::from_rgba(0x33, 0x33, 0x00, 255));
+        crate::story_dialogs::double_box_frame(Rect::new(origin.x, origin.y, 640., 460.));
+        draw_rectangle(origin.x, origin.y, 640., 460., background);
         let control = |rect, item| Control {
             rect,
             enabled: true,
@@ -67,9 +74,7 @@ impl IconPicker {
                     .icons
                     .get(&(FIRST_CHOICE + number as i16 + self.page));
                 picker::draw_cell(assets, Picker::IndoorIcon, icon, rect, false);
-                if icon.is_some() {
-                    controls.push(control(rect, number));
-                }
+                controls.push(control(rect, number));
             } else if number == 45
                 && let Some(icon) = assets.icons.get(&preferences.indoor_icon)
             {

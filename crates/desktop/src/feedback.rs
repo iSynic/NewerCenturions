@@ -1,6 +1,10 @@
-use crate::{assets::Assets, presentation::UiState};
+use crate::{
+    assets::Assets,
+    presentation::{Action, UiState},
+};
 use centurions_core::{Event, feedback::GameFeedback};
 use macroquad::prelude::*;
+use std::{cell::Cell, path::PathBuf};
 
 /// The messages waiting to be shown, the one that stays on screen, and how long the current one
 /// lasts.
@@ -10,6 +14,97 @@ pub struct Feedback {
     pub persistent: Option<GameFeedback>,
     pub started: Option<f64>,
     pub until: f64,
+    /// Whether a flash with a negative wait has left its box up. The next such flash takes the
+    /// box down instead of showing its own text, and a flash that waits shows no box of its own
+    /// while it is set.
+    pub box_up: bool,
+    /// A save or load waiting for its flash box to show before it runs.
+    pub pending_file: Option<PendingFile>,
+    /// The encounter menu on show and when it was first drawn, for its opening delay.
+    pub menu_opened: Cell<Option<MenuOpening>>,
+}
+
+impl Feedback {
+    /// Whether a queued message waits for a click or for its time to pass; a sound alone or a
+    /// tutorial request does not. A save or load waiting to run holds the game too.
+    pub fn waiting(&self) -> bool {
+        self.pending_file.is_some()
+            || self.queue.iter().any(|feedback| {
+                !matches!(
+                    feedback,
+                    GameFeedback::Sound { .. }
+                        | GameFeedback::Silent
+                        | GameFeedback::Tutorial { .. }
+                )
+            })
+    }
+}
+
+/// A save or load whose file is chosen: it runs once its flash box has been shown and its hold
+/// has passed.
+pub struct PendingFile {
+    pub action: Action,
+    pub path: PathBuf,
+    /// Whether the flash box went up for it, so that it comes down afterwards.
+    pub box_raised: bool,
+    hold: f64,
+    ready_at: Option<f64>,
+}
+
+/// The encounter menu on show (by its scenario id), when it was first drawn and when it was last
+/// drawn.
+#[derive(Clone, Copy)]
+pub struct MenuOpening {
+    pub id: i16,
+    pub opened: f64,
+    pub drawn: f64,
+}
+
+/// "Saving Game ~ Please Wait.", put up while a game is saved.
+const SAVING: u32 = 0x4017fc;
+/// The empty text that takes the saving box down.
+const SAVED: u32 = 0x401799;
+/// "Reverting to a previously saved game, please wait.", put up before a game in play is
+/// replaced by a saved one.
+const REVERTING: u32 = 0x403246;
+/// The empty text that takes the reverting box down.
+const REVERTED: u32 = 0x403224;
+/// How long the reverting box shows before the saved game is read: 60 ticks.
+const REVERTING_HOLD: f64 = 1.;
+
+/// Whether `feedback` is shown in the flash box.
+fn is_flash(feedback: &GameFeedback) -> bool {
+    matches!(
+        feedback,
+        GameFeedback::Flash { .. }
+            | GameFeedback::ResourceFlash { .. }
+            | GameFeedback::TextFlash { .. }
+            | GameFeedback::EquipmentLevel { .. }
+    )
+}
+
+/// The flash at (`x`, `y`) with a negative wait and no sound, which puts the box up with the
+/// text at `address` or takes it down.
+fn box_flash(address: u32, x: i16, y: i16) -> GameFeedback {
+    GameFeedback::Flash {
+        address,
+        x,
+        y,
+        wait: -1,
+        sound: 0,
+    }
+}
+
+/// The flash that takes the box of a save or load down once it has run: the saving box at
+/// (25, 150), and the reverting box of an in-play load at (10, 10).
+///
+/// Original: load, save
+pub fn file_box_down(saving: bool) -> GameFeedback {
+    if saving {
+        box_flash(SAVED, 25, 150)
+    } else {
+        box_flash(REVERTED, 10, 10)
+    }
 }
 
 impl UiState {
@@ -36,9 +131,88 @@ impl UiState {
                 wait: -1,
                 sound: 0,
             });
+            self.feedback.box_up = true;
         } else if !capturing && own_prompt {
             self.feedback.persistent = None;
+            self.feedback.box_up = false;
         }
+    }
+
+    /// Answers a flash with a negative wait: with no box up it puts `flash` up and leaves it
+    /// there; with a box up it takes that box down and shows nothing of its own.
+    ///
+    /// Original: flashmessage
+    pub fn toggle_flash_box(&mut self, flash: GameFeedback) {
+        if self.feedback.box_up {
+            self.feedback.box_up = false;
+            self.feedback.persistent = None;
+        } else {
+            self.feedback.box_up = true;
+            self.feedback.persistent = Some(flash);
+        }
+    }
+
+    /// Holds a save or load of `path` until its flash box has shown: a save puts up "Saving
+    /// Game ~ Please Wait." and runs on the frame after it, and a load over a game in play puts
+    /// up the reverting box and runs 60 ticks after it. A load with no game in play puts no box
+    /// up.
+    ///
+    /// Original: load, save
+    pub fn hold_file(&mut self, action: Action, path: PathBuf, in_play: bool) {
+        let saving = !matches!(action, Action::Load);
+        let (box_raised, hold) = if saving {
+            self.feedback.queue.push_back(box_flash(SAVING, 25, 150));
+            (true, 0.)
+        } else if in_play {
+            self.feedback.queue.push_back(box_flash(REVERTING, 25, 150));
+            (true, REVERTING_HOLD)
+        } else {
+            (false, 0.)
+        };
+        self.feedback.pending_file = Some(PendingFile {
+            action,
+            path,
+            box_raised,
+            hold,
+            ready_at: None,
+        });
+    }
+
+    /// The save or load held for its flash box, once the box has been shown on an earlier frame
+    /// and its hold has passed.
+    pub fn take_due_file(&mut self, now: f64) -> Option<PendingFile> {
+        if !self.feedback.queue.is_empty() {
+            return None;
+        }
+        let pending = self.feedback.pending_file.as_mut()?;
+        match pending.ready_at {
+            None => {
+                pending.ready_at = Some(now + pending.hold);
+                None
+            }
+            Some(ready_at) if now > ready_at => self.feedback.pending_file.take(),
+            Some(_) => None,
+        }
+    }
+
+    /// Notes that the encounter menu `id` is drawn at `now` and returns whether its choices are
+    /// taken yet: the menu ignores every click for 15 ticks after it opens.
+    ///
+    /// Original: encounter
+    pub fn menu_ready(&self, id: i16, now: f64) -> bool {
+        let opening = match self.feedback.menu_opened.get() {
+            Some(opening) if opening.id == id && now - opening.drawn < MENU_GAP => MenuOpening {
+                drawn: now,
+                ..opening
+            },
+            _ => MenuOpening {
+                id,
+                opened: now,
+                drawn: now,
+            },
+        };
+        self.feedback.menu_opened.set(Some(opening));
+        now - opening.opened >= MENU_DELAY
     }
 
     /// Reconstruct a saved script's owned modal; other queued feedback keeps its order.
@@ -68,7 +242,9 @@ impl UiState {
         }
         self.feedback.started = Some(now);
         let resource_id = match feedback {
-            GameFeedback::Flash { sound, .. } | GameFeedback::ResourceFlash { sound, .. } => *sound,
+            GameFeedback::Flash { sound, .. }
+            | GameFeedback::ResourceFlash { sound, .. }
+            | GameFeedback::TextFlash { sound, .. } => *sound,
             GameFeedback::Combat { .. } => -143,
             GameFeedback::CombatResult { code, audible, .. } => {
                 centurions_core::feedback::combat_result(*code)
@@ -97,26 +273,20 @@ impl UiState {
             return true;
         }
         let Some(feedback) = self.feedback.queue.front() else {
-            return false;
+            return self.feedback.pending_file.is_some();
         };
-        if matches!(feedback, GameFeedback::Flash { wait, .. } | GameFeedback::ResourceFlash { wait, .. } if *wait < 0)
+        if matches!(feedback, GameFeedback::Flash { wait, .. } | GameFeedback::ResourceFlash { wait, .. } | GameFeedback::TextFlash { wait, .. } if *wait < 0)
         {
-            if matches!(feedback, GameFeedback::Flash { sound, .. } | GameFeedback::ResourceFlash { sound, .. } if *sound < 0)
+            if matches!(feedback, GameFeedback::Flash { sound, .. } | GameFeedback::ResourceFlash { sound, .. } | GameFeedback::TextFlash { sound, .. } if *sound < 0)
                 && now < self.feedback.until
             {
                 return true;
             }
-            self.feedback.persistent = self.feedback.queue.pop_front().filter(|feedback| {
-                !matches!(
-                    feedback,
-                    GameFeedback::Flash {
-                        address: 0x40250d | 0x4036f1,
-                        ..
-                    }
-                )
-            });
+            if let Some(flash) = self.feedback.queue.pop_front() {
+                self.toggle_flash_box(flash);
+            }
             self.feedback.started = None;
-            return !self.feedback.queue.is_empty();
+            return !self.feedback.queue.is_empty() || self.feedback.pending_file.is_some();
         }
         if let GameFeedback::Tutorial { first, last } = feedback {
             self.help_request = Some((*first, *last));
@@ -150,13 +320,16 @@ impl UiState {
             }
             GameFeedback::OutdoorBodyStatus { wait, .. } => now - started > f64::from(*wait) / 60.,
             GameFeedback::DialogText { wait, .. } => now - started >= f64::from(*wait) / 60.,
-            GameFeedback::Flash { wait, .. } | GameFeedback::ResourceFlash { wait, .. }
+            GameFeedback::Flash { wait, .. }
+            | GameFeedback::ResourceFlash { wait, .. }
+            | GameFeedback::TextFlash { wait, .. }
                 if *wait > 0 =>
             {
                 now - started >= f64::from(*wait) / 60.
             }
             GameFeedback::Flash { .. }
             | GameFeedback::ResourceFlash { .. }
+            | GameFeedback::TextFlash { .. }
             | GameFeedback::EquipmentLevel { .. } => pressed && now - started >= 15. / 60.,
             GameFeedback::Sound { .. } => now >= self.feedback.until,
             GameFeedback::Silent => true,
@@ -165,16 +338,26 @@ impl UiState {
             GameFeedback::Combat { .. } => unreachable!(),
         };
         if done {
-            self.feedback.queue.pop_front();
+            // A flash that waits closes the box that is up, whichever text it holds.
+            if self
+                .feedback
+                .queue
+                .pop_front()
+                .as_ref()
+                .is_some_and(is_flash)
+            {
+                self.feedback.persistent = None;
+            }
             self.feedback.started = None;
         }
         true
     }
 
     /// Draws the technical error, or else the message at the head of the queue (or
-    /// the one that stays up); a warning steps left while the items screen is open.
+    /// the one that stays up); a warning steps left while the items screen is open. A flash
+    /// that comes while a box is up shows that box, not its own.
     ///
-    /// Original: warn
+    /// Original: warn, flashmessage
     pub fn draw_feedback(&self, assets: &Assets, in_items: bool) {
         if let Some(error) = &self.technical_error {
             draw_rectangle(40., 180., 720., 240., Color::from_rgba(25, 25, 25, 255));
@@ -187,6 +370,7 @@ impl UiState {
             .queue
             .front()
             .filter(|f| !matches!(f, GameFeedback::Sound { .. } | GameFeedback::Silent))
+            .filter(|f| !(self.feedback.box_up && is_flash(f)))
             .or(self.feedback.persistent.as_ref())
         else {
             return;
@@ -249,6 +433,9 @@ pub fn draw_message(assets: &Assets, in_items: bool, feedback: &GameFeedback) {
             assets.game_text.text(*address, false),
             MessageWindow::Flash(flash_origin(*x, *y)),
         ),
+        GameFeedback::TextFlash { text, x, y, .. } => {
+            (Ok(text.clone()), MessageWindow::Flash(flash_origin(*x, *y)))
+        }
         GameFeedback::EquipmentLevel { level } => (
             assets
                 .game_text
@@ -360,6 +547,10 @@ enum MessageWindow {
     CombatLine { y: f32, size: u16, color: Color },
 }
 
+/// How long the encounter menu ignores clicks after it opens: 15 ticks.
+const MENU_DELAY: f64 = 15. / 60.;
+/// A gap in the encounter menu's drawing long enough to mean it closed and opened again.
+const MENU_GAP: f64 = 0.1;
 /// The warning dialog.
 const WARNING_DIALOG: i16 = 140;
 /// The flash dialog.

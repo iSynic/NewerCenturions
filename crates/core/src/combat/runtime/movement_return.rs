@@ -378,6 +378,7 @@ fn resume_guard(
             buffs: &state.party_condition,
             buffers: &mut state.globals.loaded_items,
             display_writers: true,
+            bare_hand_bonus: state.globals.character_bare_hand_bonus,
             scan: Some(NeighborScan {
                 char_select_new: state.char_select_new,
                 party_track: &mut state.globals.party_track,
@@ -412,6 +413,7 @@ fn resume_guard(
                 &state.party_condition,
                 &mut state.globals.loaded_items,
                 Some(state.globals.death_processing),
+                state.globals.character_bare_hand_bonus,
             )?;
             guard.finish_attack(outcome.returned)?;
             events.extend(outcome.events);

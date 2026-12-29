@@ -431,6 +431,13 @@ pub enum Event {
     CombatantRemoved {
         body: i16,
     },
+    /// A monster was destroyed outright rather than killed, fled or retreated; the
+    /// `CombatantRemoved` for the same body follows.
+    ///
+    /// Original: destroymonster
+    MonsterDestroyed {
+        body: i16,
+    },
     TurnStarted {
         body: i16,
         round: i16,

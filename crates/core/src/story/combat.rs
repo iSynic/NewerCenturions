@@ -1,6 +1,6 @@
 use crate::exploration::Operation;
 use crate::{Content, Event, Phase, RuleError, Session, combat};
-use centurions_content::records::{Condition, ExtraTable, RetreatClassesExtra};
+use centurions_content::records::{Condition, RetreatClassesExtra};
 use centurions_content::word;
 
 /// Where a summoned or converted monster comes from: its position and faction, and whether it came
@@ -138,14 +138,17 @@ pub(crate) fn apply(
         record.record_mut().set_target_scan_excluded(true);
         return Ok((vec![], false));
     }
-    let extra = ExtraTable(
+    // The parameter names the record as it stands, so a negative one reads past the table and
+    // leaves the row as it was.
+    let row = crate::exploration::read_extra_into(
+        &mut state.globals.extra_record,
         &map.combat
             .as_ref()
             .ok_or("combat story tables missing")?
             .encounters,
-    )
-    .by_magnitude(parameter)?;
-    state.globals.extra_record = extra.to_vec();
+        parameter as u16,
+    );
+    let extra = &row[..];
     let combat = state.combat.as_ref().ok_or("combat story roster missing")?;
     let needs_origin = match operation {
         Operation::SetFactionCondition => RetreatClassesExtra(extra)
@@ -204,46 +207,44 @@ pub(crate) fn apply(
                 &mut state.random,
                 &mut result,
             )?;
-            let events = result
-                .effects
-                .into_iter()
-                .map(|effect| {
-                    Ok(match effect {
-                        combat::round_stories::RoundEffect::Sound(resource_id) => {
-                            Event::Sound { resource_id }
+            let mut events = vec![];
+            for effect in result.effects {
+                events.push(match effect {
+                    combat::round_stories::RoundEffect::Sound(resource_id) => {
+                        Event::Sound { resource_id }
+                    }
+                    combat::round_stories::RoundEffect::Text(id) => Event::Message {
+                        id,
+                        text: map.dialogue(id)?,
+                    },
+                    combat::round_stories::RoundEffect::Spawn { body, monster } => {
+                        Event::CombatantAdded {
+                            body,
+                            definition: monster,
                         }
-                        combat::round_stories::RoundEffect::Text(id) => Event::Message {
-                            id,
-                            text: map.dialogue(id)?,
-                        },
-                        combat::round_stories::RoundEffect::Spawn { body, monster } => {
-                            Event::CombatantAdded {
-                                body,
-                                definition: monster,
-                            }
-                        }
-                        combat::round_stories::RoundEffect::Removed(body) => {
-                            Event::CombatantRemoved { body }
-                        }
-                        combat::round_stories::RoundEffect::Dispatch { .. } => {
-                            return Err(RuleError::Invalid("unexpected summon dispatch".into()));
-                        }
-                    })
-                })
-                .collect::<Result<Vec<_>, RuleError>>()?;
+                    }
+                    combat::round_stories::RoundEffect::Removed(body) => {
+                        events.extend(combat::round_stories::destroyed(combat, body)?);
+                        continue;
+                    }
+                    combat::round_stories::RoundEffect::Dispatch { .. } => {
+                        return Err(RuleError::Invalid("unexpected summon dispatch".into()));
+                    }
+                });
+            }
             return Ok((events, false));
         }
         Operation::RemoveActorClass => {
-            let events = combat::round_stories::destroy_class(
+            let mut events = vec![];
+            for body in combat::round_stories::destroy_class(
                 combat,
                 extra,
                 Some(state.globals.health_context.last_body),
                 &state.globals.battlefield.pos,
                 &mut state.random,
-            )?
-            .into_iter()
-            .map(|body| Event::CombatantRemoved { body })
-            .collect();
+            )? {
+                events.extend(combat::round_stories::destroyed(combat, body)?);
+            }
             return Ok((events, false));
         }
         _ => return Err(RuleError::Invalid("invalid combat story operation".into())),

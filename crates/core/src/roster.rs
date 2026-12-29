@@ -341,10 +341,21 @@ fn temporary(content: &Content, id: i16) -> Result<bool, RuleError> {
     Ok(kind < 0 || matches!(kind, 23..=25))
 }
 
-/// Checks a warrior's record: its name matches the record, its original checksum is well formed and
-/// it is of the current format, not an old-format character.
+/// Refuses a warrior of the old format, whose record opens with a word below 1, from a squad with
+/// warning 73. The roster itself lists such a warrior.
 ///
-/// Original: bandaid
+/// Original: partyselect
+pub fn admit_current_format(warrior: &Warrior) -> Result<(), RuleError> {
+    if warrior.old_format()? {
+        return Err(RuleError::Refused {
+            feedback: vec![crate::feedback::GameFeedback::Warning { index: 73 }],
+        });
+    }
+    Ok(())
+}
+
+/// Checks a warrior's record: its name matches the record and its original checksum is well formed.
+/// A warrior of the old format passes; the roster lists one.
 fn validate_warrior(warrior: &Warrior) -> Result<(), RuleError> {
     if Warrior::read(&warrior.bytes)?.name != warrior.name
         || warrior.original_sha256.len() != 64
@@ -355,11 +366,10 @@ fn validate_warrior(warrior: &Warrior) -> Result<(), RuleError> {
     {
         return Err(RuleError::Invalid("invalid roster warrior".into()));
     }
-    warrior.require_current_format()?;
     warrior.inventory()?;
     Ok(())
 }
-/// Checks that a squad has one to six distinct warriors.
+/// Checks that a squad has one to six distinct warriors, none of the old format.
 pub(crate) fn validate_squad(warriors: &[Warrior]) -> Result<(), RuleError> {
     if !(1..=6).contains(&warriors.len()) {
         return Err(RuleError::Invalid(
@@ -368,6 +378,7 @@ pub(crate) fn validate_squad(warriors: &[Warrior]) -> Result<(), RuleError> {
     }
     for (i, warrior) in warriors.iter().enumerate() {
         validate_warrior(warrior)?;
+        admit_current_format(warrior)?;
         if warriors[..i]
             .iter()
             .any(|w| w.original_sha256 == warrior.original_sha256)

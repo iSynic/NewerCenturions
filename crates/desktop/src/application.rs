@@ -79,6 +79,17 @@ pub struct Application {
     archives: Vec<(usize, String)>,
     pub selected_scenario: Option<String>,
     scenario_names: Vec<String>,
+    /// Whether each scenario of the Mission menu can be chosen.
+    scenario_available: Vec<bool>,
+    /// The Character menu's last item reads Activate Warrior Edit once the editor has been turned
+    /// off.
+    warrior_edit_retitled: bool,
+    /// The main screen is to be brought up to date, which offers its tutorial pages.
+    main_update: bool,
+    /// The screen the last frame showed.
+    last_screen: Option<Screen>,
+    /// The startup sound queued when the logo gives way to the title screen.
+    startup_sound: Option<i16>,
     pub roster: Option<centurions_core::roster::Roster>,
     /// The warrior index supplied with the installation, which lists a new roster.
     pub supplied_index: Vec<centurions_content::IndexSlot>,
@@ -109,8 +120,12 @@ pub struct Application {
 impl Application {
     /// Opens the questions and screens the rule events ask for: the escape question, the offer
     /// to swap places with a friend or to attack one, and a viewed note; a finished mission
-    /// closes them all and returns to the title.
+    /// closes them all and returns to the title. A command's events on the field bring the main
+    /// screen up to date.
     pub fn observe(&mut self, events: &[Event]) {
+        if self.screen == Screen::Game && !events.is_empty() {
+            self.update_main();
+        }
         for event in events {
             if matches!(event, Event::CombatEscapeOffered) {
                 self.questions.escape = true;
@@ -167,6 +182,11 @@ impl Application {
             archives: vec![],
             selected_scenario: None,
             scenario_names: vec!["The Thunder of Guns".into()],
+            scenario_available: vec![true],
+            warrior_edit_retitled: false,
+            main_update: false,
+            last_screen: None,
+            startup_sound: None,
             roster: None,
             supplied_index: Vec::new(),
             combat_information: false,
@@ -193,10 +213,18 @@ impl Application {
     }
 
     /// Brings the screens up to date with the session: the logo gives way to the
-    /// title after three seconds, the title returns when squad selection begins, a
-    /// scenario prologue opens the introduction, the introduction text scrolls, and
-    /// the game asks for its tutorial pages.
-    pub fn sync(&mut self, state: &Session, animate: bool) -> Result<(), String> {
+    /// title after three seconds, or at once when Option is held as the game starts, the title
+    /// returns when squad selection begins, a scenario prologue opens the introduction once the
+    /// messages before it are dismissed, the introduction text scrolls, and the game asks for
+    /// its tutorial pages when the main screen is brought up to date.
+    ///
+    /// Original: ToolBoxInit
+    pub fn sync(
+        &mut self,
+        state: &Session,
+        animate: bool,
+        messages_waiting: bool,
+    ) -> Result<(), String> {
         let now = get_time();
         if let Some(choice) = &state.out_of_combat_walk_choice {
             self.questions.exchange_offer = Some(choice.body);
@@ -205,10 +233,17 @@ impl Application {
         if self.screen == Screen::Game && state.phase == Phase::SquadSelection {
             self.screen = Screen::Title;
         }
-        if self.screen == Screen::Logo && now - self.intro.started >= 181. / 60. {
+        // Holding Option (Alt) as the game starts leaves the logo out.
+        let option_held = self.last_screen.is_none()
+            && [KeyCode::LeftAlt, KeyCode::RightAlt]
+                .iter()
+                .any(|key| is_key_down(*key));
+        if self.screen == Screen::Logo && (option_held || now - self.intro.started >= 181. / 60.) {
             self.screen = Screen::Title;
+            self.startup_sound = Some(20);
         }
         if self.screen == Screen::Game
+            && !messages_waiting
             && let Some(Presentation::Prologue { resource_id }) = state
                 .exploration
                 .as_ref()
@@ -223,11 +258,36 @@ impl Application {
                 self.intro.intro_tick += f64::from(steps as f32) / 15.;
             }
         }
-        // updatemain requests tutorial pages 94 through 102.
-        if self.screen == Screen::Game && !self.blocks_game() {
+        if self.screen == Screen::Game && self.last_screen != Some(Screen::Game) {
+            self.update_main();
+        }
+        self.last_screen = Some(self.screen);
+        // updatemain's tutorial pages wait until the stage name is clicked away.
+        if self.main_update
+            && self.screen == Screen::Game
+            && !messages_waiting
+            && !self.blocks_game()
+        {
+            self.main_update = false;
             self.help.open(94, 102)?;
         }
         Ok(())
+    }
+
+    /// Returns the startup sound queued when the logo finishes, clearing it.
+    ///
+    /// Original: ToolBoxInit
+    pub fn take_startup_sound(&mut self) -> Option<i16> {
+        self.startup_sound.take()
+    }
+
+    /// Brings the main screen up to date when the field screen opens, after a command on it,
+    /// and where a menu choice, a closed window or the squad dialog returns to it: the
+    /// tutorial pages 94 to 102 are offered then.
+    ///
+    /// Original: updatemain
+    pub(super) fn update_main(&mut self) {
+        self.main_update = true;
     }
 
     /// Shows again a note a script is waiting on, as when a saved game is opened while it was up.
@@ -287,7 +347,11 @@ impl Application {
 
     /// Carries out one application action and saves the volume, speed and music
     /// settings when the action changed them. Returns the action, if any, left for
-    /// the game, and the events produced.
+    /// the game, and the events produced. Closing the About box, a creature page a menu opened
+    /// or a note brings the field up to date; so does finishing Modify Squad, which then warns
+    /// that saved games keep the squad they were saved with.
+    ///
+    /// Original: HandleMenuChoice
     pub fn handle(
         &mut self,
         action: ApplicationAction,
@@ -295,6 +359,7 @@ impl Application {
         content: &Content,
     ) -> Result<(Option<Action>, Vec<Event>), centurions_core::RuleError> {
         self.scenario_names = content.scenario_names();
+        self.scenario_availability(content);
         self.archives = centurions_core::reference_views::archive_entries(state, content)?;
         if let Some(map) = state.land(content) {
             self.notes.labels = map.note_labels.clone();
@@ -306,6 +371,12 @@ impl Application {
                 &self.supplied_index,
             ));
         }
+        // The About box, a creature page opened from a menu, a note and the Modify Squad dialog
+        // return to the main screen through updatemain.
+        let about = self.about;
+        let menu_creature = self.creature.is_some() && !self.combat_information;
+        let note = self.notes.open.is_some();
+        let modifying = self.selection.modify_squad && self.screen == Screen::Squad;
         let preferences_changed = matches!(
             action,
             ApplicationAction::Playlist(_)
@@ -364,10 +435,23 @@ impl Application {
                 self.handle_menu_actions(action, state, content)?
             }
         };
-        let (next, events) = match outcome {
+        let (next, mut events) = match outcome {
             HandleOutcome::Complete(next, events) => (next, events),
             HandleOutcome::Return(next, events) => return Ok((next, events)),
         };
+        let returned = (about && !self.about)
+            || (menu_creature && self.creature.is_none())
+            || (note && self.notes.open.is_none());
+        if self.screen == Screen::Game && returned {
+            self.update_main();
+        }
+        if modifying && self.screen == Screen::Game {
+            // Saved games keep the squad they were saved with.
+            self.update_main();
+            events.push(Event::Feedback(
+                centurions_core::feedback::GameFeedback::Warning { index: 20 },
+            ));
+        }
         if preferences_changed {
             self.help.settings["volume"] = self.audio.volume.into();
             self.help.settings["music_volume"] = self.audio.music_volume.into();
@@ -376,7 +460,10 @@ impl Application {
             self.help.settings["playlist"] = serde_json::json!(self.audio.playlist);
             self.help.save()?;
         }
+        // A menu choice or dialog answer returns to the waiting field without updatemain.
+        let update = self.main_update;
         self.observe(&events);
+        self.main_update = update;
         Ok((next, events))
     }
 }

@@ -56,6 +56,7 @@ pub(super) fn execute(
         Command::SelectCombatWeapon { slot } => {
             combat::controls::select_weapon(state, content, slot)
         }
+        Command::CloseCombatWeapons => combat::controls::close_weapons(state, content),
         Command::ViewCombatBody { body } => {
             let events = reference_views::combat_body(state, content, body)?;
             if body >= 10 {
@@ -112,6 +113,7 @@ pub(super) fn execute(
             power,
         } => combat::runtime::party_psi(state, content, warrior, spell, power),
         Command::FastSpell { slot } => combat::runtime::fast_spell(state, content, slot),
+        Command::CheckKeypad => Ok(combat::runtime::check_keypad(state)),
         Command::PressPsi => combat::player_psi::press(state),
         Command::CastPsiOnWarrior {
             warrior,

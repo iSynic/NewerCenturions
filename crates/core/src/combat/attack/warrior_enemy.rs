@@ -28,6 +28,33 @@ pub(super) fn resolve(
     weapon: Option<&[u8]>,
     rolls_condition: bool,
 ) -> Result<(AttackResult, Vec<u8>, bool), RuleError> {
+    resolve_with_bare_hand_bonus(
+        attacker,
+        defender,
+        random,
+        base,
+        info,
+        difficulty,
+        weapon,
+        rolls_condition,
+        0,
+    )
+}
+
+/// As `resolve`, adding the loaded character work record's bare-hand bonus when the attacker's
+/// melee slot is empty.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_with_bare_hand_bonus(
+    attacker: &mut Warrior,
+    defender: &mut MonsterRecord,
+    random: &mut RandomState,
+    base: Vec<u8>,
+    info: &[u8],
+    difficulty: i16,
+    weapon: Option<&[u8]>,
+    rolls_condition: bool,
+    bare_hand_bonus: i16,
+) -> Result<(AttackResult, Vec<u8>, bool), RuleError> {
     if attacker.record().melee_weapon()? != 0 && weapon.is_none() {
         return Err(RuleError::Unsupported {
             action: "combat.attack",
@@ -55,7 +82,7 @@ pub(super) fn resolve(
         }),
         rolls_condition,
         &selected,
-        0,
+        bare_hand_bonus,
     )?;
     Ok((result, packet, reflected))
 }

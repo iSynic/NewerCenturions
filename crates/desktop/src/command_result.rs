@@ -21,6 +21,7 @@ pub fn execute(
     let previous_round = state.combat.as_ref().map(|c| c.combat_round);
     let previous_session = state.combat.is_some().then(|| state.clone());
     let previous_view = crate::combat_controls::origin(state, ui);
+    let previous_land = state.exploration.is_some().then(|| state.clone());
     let ambient = audio.filter(|_| application.audio.sound && field_button(&command));
     let step = matches!(command, Command::Move { .. });
     if let Some(audio) = ambient
@@ -30,6 +31,7 @@ pub fn execute(
     }
     match apply(application.command(command), state, content) {
         Ok(mut events) => {
+            stage_backdrop(ui, previous_land, &events);
             if let Some(audio) = ambient
                 && step
                 && ambient_cycle(state, content)
@@ -57,6 +59,31 @@ pub fn execute(
     }
 }
 
+/// Keeps the screen as it was before a command that begins a new stage, whose name flashes over
+/// that screen before the new land is loaded.
+///
+/// Original: newland, Displaymissionname
+fn stage_backdrop(ui: &mut UiState, previous: Option<Session>, events: &[Event]) {
+    let Some(previous) = previous else {
+        return;
+    };
+    let entered = events
+        .iter()
+        .position(|event| matches!(event, Event::MissionEntered { .. }));
+    let flash = events[..entered.unwrap_or(0)]
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::Feedback(flash @ centurions_core::feedback::GameFeedback::TextFlash { .. }) => {
+                Some(flash.clone())
+            }
+            _ => None,
+        });
+    if let Some(flash) = flash {
+        ui.stage_backdrop = Some((previous, flash));
+    }
+}
+
 /// Whether `command` is one the field screen's button handler carries out.
 ///
 /// Original: buttonchoice
@@ -74,7 +101,7 @@ fn field_button(command: &Command) -> bool {
 /// passes five minutes per step.
 ///
 /// Original: startsoundcycle, sustainsoundcycle
-fn ambient_cycle(state: &Session, content: &Content) -> bool {
+pub(crate) fn ambient_cycle(state: &Session, content: &Content) -> bool {
     state.phase == Phase::Exploration
         && state
             .land(content)
@@ -216,6 +243,14 @@ fn present_success(
         playback.view = previous_view;
         ui.playback = Some(playback);
     }
+    if events
+        .iter()
+        .any(|event| matches!(event, Event::CombatStarted { .. }))
+    {
+        ui.combat_view.reset();
+    }
+    crate::combat_controls::follow(state, ui);
+    crate::collection::sync(state, ui);
 }
 
 /// What the kind of command that was issued does to the screen's input state
@@ -240,7 +275,10 @@ impl InputEffects {
             command,
             Command::TakeLoot { .. } | Command::StoreLoot { .. } | Command::TakeCrate { .. }
         );
-        let weapon = matches!(command, Command::SelectCombatWeapon { .. });
+        let weapon = matches!(
+            command,
+            Command::SelectCombatWeapon { .. } | Command::CloseCombatWeapons
+        );
         let enemy = matches!(command, Command::RunEnemyTurn);
         let psi = matches!(
             command,

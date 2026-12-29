@@ -10,22 +10,6 @@ use macroquad::prelude::*;
 /// `Some` when a modal handler consumed the frame, carrying its action if any.
 type Handled = Option<Option<Action>>;
 
-/// Whether `key` is a modifier, which raises no key event of its own.
-fn is_modifier(key: KeyCode) -> bool {
-    matches!(
-        key,
-        KeyCode::LeftShift
-            | KeyCode::RightShift
-            | KeyCode::LeftControl
-            | KeyCode::RightControl
-            | KeyCode::LeftAlt
-            | KeyCode::RightAlt
-            | KeyCode::LeftSuper
-            | KeyCode::RightSuper
-            | KeyCode::CapsLock
-    )
-}
-
 /// A left click on the topmost enabled control, as most modal dialogs accept it.
 fn enabled_click(controls: &[Control], pointer: Option<Vec2>) -> Option<Action> {
     if is_mouse_button_pressed(MouseButton::Left)
@@ -34,6 +18,19 @@ fn enabled_click(controls: &[Control], pointer: Option<Vec2>) -> Option<Action> 
         return clicked(controls, p, HitOrder::Topmost, |c| c.enabled);
     }
     None
+}
+
+/// The key that answers a question3 caption: its first character, folded to lower case.
+///
+/// Original: question3
+fn caption_key(assets: &Assets, address: u32) -> Option<char> {
+    assets
+        .game_text
+        .text(address, true)
+        .ok()?
+        .chars()
+        .next()
+        .map(|character| character.to_ascii_lowercase())
 }
 
 impl Application {
@@ -49,7 +46,7 @@ impl Application {
         if let Some(action) = self.about_input(controls, pointer) {
             return action;
         }
-        if let Some(action) = self.exchange_input(controls, pointer) {
+        if let Some(action) = self.exchange_input(state, assets, controls, pointer) {
             return action;
         }
         if let Some(action) = self.note_input() {
@@ -83,7 +80,7 @@ impl Application {
         if let Some(action) = self.editor_input(controls, pointer) {
             return action;
         }
-        if let Some(action) = self.question_input(controls, pointer) {
+        if let Some(action) = self.question_input(assets, controls, pointer) {
             return action;
         }
         if let Some(action) = self.logo_input() {
@@ -110,24 +107,49 @@ impl Application {
         )
     }
 
-    /// The occupied-cell question: Escape declines, S swaps places when swapping is offered, A
-    /// attacks the occupant, and a click answers.
-    fn exchange_input(&self, controls: &[Control], pointer: Option<Vec2>) -> Handled {
-        self.questions.exchange_offer.as_ref()?;
+    /// The occupied-cell question: Escape leaves the occupant alone, and each caption's first
+    /// letter in lower case answers as a click on it does. With swapping offered the left caption
+    /// swaps places and the right one attacks; otherwise the left one attacks and the right one
+    /// leaves the occupant alone. The right caption's letter is tested first. A click answers.
+    ///
+    /// Original: question3, combatchoice
+    fn exchange_input(
+        &self,
+        state: &Session,
+        assets: &Assets,
+        controls: &[Control],
+        pointer: Option<Vec2>,
+    ) -> Handled {
+        let swap = match &state.out_of_combat_walk_choice {
+            Some(choice) => choice.exchange,
+            None => {
+                self.questions.exchange_offer.as_ref()?;
+                self.questions.exchange_swap
+            }
+        };
+        let answer = |choice| {
+            Some(Some(Action::Application(
+                ApplicationAction::ExchangeChoice(choice),
+            )))
+        };
         if is_key_pressed(KeyCode::Escape) {
-            return Some(Some(Action::Application(
-                ApplicationAction::ExchangeChoice(None),
-            )));
+            return answer(None);
         }
-        if self.questions.exchange_swap && is_key_pressed(KeyCode::S) {
-            return Some(Some(Action::Application(
-                ApplicationAction::ExchangeChoice(Some(true)),
-            )));
-        }
-        if is_key_pressed(KeyCode::A) {
-            return Some(Some(Action::Application(
-                ApplicationAction::ExchangeChoice(Some(false)),
-            )));
+        let (left, right) = if swap {
+            (
+                (crate::game_strings::SWAP_POSITIONS, Some(true)),
+                (crate::game_strings::ATTACK_FRIEND, Some(false)),
+            )
+        } else {
+            (
+                (crate::game_strings::ATTACK_YOUR_FRIEND, Some(false)),
+                (crate::game_strings::DO_NOT_ATTACK, None),
+            )
+        };
+        for (caption, choice) in [right, left] {
+            if caption_key(assets, caption).is_some_and(crate::input::typed_letter) {
+                return answer(choice);
+            }
         }
         Some(enabled_click(controls, pointer))
     }
@@ -202,7 +224,9 @@ impl Application {
     fn squad_input(&self) -> Handled {
         if self.screen == Screen::Squad
             && self.selection.restrictions
-            && get_keys_pressed().iter().any(|key| !is_modifier(*key))
+            && get_keys_pressed()
+                .iter()
+                .any(|key| !crate::input::is_modifier(*key))
         {
             return Some(Some(Action::Application(
                 ApplicationAction::CloseRestrictions,
@@ -224,14 +248,12 @@ impl Application {
         None
     }
 
-    /// The popup help: Escape and Return finish it and a click goes to its buttons.
+    /// The popup help answers only clicks on its buttons: its dialog has no text to edit, so a key
+    /// selects nothing in it.
+    ///
+    /// Original: firstt
     fn help_input(&self, controls: &[Control], pointer: Option<Vec2>) -> Handled {
         self.help.page.as_ref()?;
-        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Enter) {
-            return Some(Some(Action::Application(ApplicationAction::Help(
-                crate::help::DONE,
-            ))));
-        }
         if is_mouse_button_pressed(MouseButton::Left)
             && let Some(p) = pointer
         {
@@ -300,10 +322,13 @@ impl Application {
         Some(enabled_click(controls, pointer))
     }
 
-    /// The appearance picker closes on Escape or Return and otherwise takes clicks.
+    /// The appearance picker closes on Return or Enter, which press its default item, and
+    /// otherwise takes clicks; Escape does nothing.
+    ///
+    /// Original: iconpicture
     fn appearance_input(&self, controls: &[Control], pointer: Option<Vec2>) -> Handled {
         self.characters.appearance.as_ref()?;
-        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Enter) {
+        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
             return Some(Some(Action::Application(
                 ApplicationAction::AppearanceItem(2),
             )));
@@ -311,10 +336,13 @@ impl Application {
         Some(enabled_click(controls, pointer))
     }
 
-    /// The marching order dialog: Escape or A cancels, a click picks a member.
+    /// The marching order: a lower-case a abandons it and a click picks a member; Escape does
+    /// nothing.
+    ///
+    /// Original: order, getchoice
     fn order_input(&self, controls: &[Control], pointer: Option<Vec2>) -> Handled {
         self.selection.order.as_ref()?;
-        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::A) {
+        if crate::input::typed_letter('a') {
             return Some(Some(Action::Application(ApplicationAction::OrderCancel)));
         }
         Some(enabled_click(controls, pointer))
@@ -345,8 +373,11 @@ impl Application {
         Some(enabled_click(controls, pointer))
     }
 
-    /// The warrior and item editors take their keyboard and click input; an open
-    /// scan picker takes it first.
+    /// The warrior and item editors take clicks, and Return or Enter presses the open dialog's
+    /// default item 1; Escape does nothing. The scan selection's Done question answers only to y
+    /// and n.
+    ///
+    /// Original: upgradewarrior, edititems, levelup, scanselect, question
     fn editor_input(&self, controls: &[Control], pointer: Option<Vec2>) -> Handled {
         if self.characters.editor.is_none() && self.characters.item_editor.is_none() {
             return None;
@@ -358,21 +389,18 @@ impl Application {
             .and_then(|editor| editor.scans.as_ref())
             .is_some_and(|scan| scan.question)
         {
-            if is_key_pressed(KeyCode::Y) {
+            if let Some((_, yes)) = [('y', true), ('n', false)]
+                .into_iter()
+                .find(|(letter, _)| crate::input::typed_letter(*letter))
+            {
                 return Some(Some(Action::Application(ApplicationAction::ScanAnswer(
-                    true,
+                    yes,
                 ))));
             }
-            if is_key_pressed(KeyCode::N) || is_key_pressed(KeyCode::Escape) {
-                return Some(Some(Action::Application(ApplicationAction::ScanAnswer(
-                    false,
-                ))));
-            }
-        }
-        if is_key_pressed(KeyCode::Escape) {
+        } else if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
             return Some(Some(Action::Application(
                 if self.characters.item_editor.is_some() {
-                    ApplicationAction::ItemEditorItem(crate::editor::ITEM_EDITOR_CLOSE)
+                    ApplicationAction::ItemEditorItem(1)
                 } else {
                     ApplicationAction::EditorItem(1)
                 },
@@ -382,11 +410,17 @@ impl Application {
     }
 
     /// The yes/no questions: keeping a created warrior, cancelling or replacing one, erasing one,
-    /// quit, help reset, editor, end of game and escape. The yes/no questions answer only to Y and N; the
-    /// escape question answers to E and S, and Escape stays.
+    /// quit, help reset, editor, end of game and escape. The yes/no questions answer only to a
+    /// lower-case y and n. The escape question answers to its captions' first letters in lower
+    /// case, the right one (staying) tested first, and Escape stays.
     ///
     /// Original: question, question3
-    fn question_input(&self, controls: &[Control], pointer: Option<Vec2>) -> Handled {
+    fn question_input(
+        &self,
+        assets: &Assets,
+        controls: &[Control],
+        pointer: Option<Vec2>,
+    ) -> Handled {
         let keeping = self
             .characters
             .creation
@@ -422,16 +456,28 @@ impl Application {
                 ApplicationAction::QuitAnswer(answer)
             })
         };
-        if is_key_pressed(KeyCode::Y) && !self.questions.escape
-            || self.questions.escape && is_key_pressed(KeyCode::E)
+        let keys = if self.questions.escape {
+            if is_key_pressed(KeyCode::Escape) {
+                return Some(Some(answer(false)));
+            }
+            [
+                (
+                    caption_key(assets, crate::game_strings::STAY_AND_FIGHT),
+                    false,
+                ),
+                (
+                    caption_key(assets, crate::game_strings::EMBRACE_COWARDICE),
+                    true,
+                ),
+            ]
+        } else {
+            [(Some('n'), false), (Some('y'), true)]
+        };
+        if let Some((_, yes)) = keys
+            .into_iter()
+            .find(|(key, _)| key.is_some_and(crate::input::typed_letter))
         {
-            return Some(Some(answer(true)));
-        }
-        if is_key_pressed(KeyCode::N) && !self.questions.escape
-            || self.questions.escape
-                && (is_key_pressed(KeyCode::S) || is_key_pressed(KeyCode::Escape))
-        {
-            return Some(Some(answer(false)));
+            return Some(Some(answer(yes)));
         }
         if is_mouse_button_pressed(MouseButton::Left)
             && let Some(p) = pointer
@@ -498,7 +544,11 @@ impl Application {
         Some(None)
     }
 
-    /// Menu shortcuts, menu-bar headings, open menu items and screen controls.
+    /// Menu shortcuts, menu-bar headings, open menu items and screen controls. A Command key
+    /// answers with the first menu item carrying its letter, and with nothing when that item is
+    /// disabled.
+    ///
+    /// Original: MenuKey, HandleEvent
     fn menu_bar_input(
         &mut self,
         state: &Session,
@@ -514,18 +564,19 @@ impl Application {
                 }
                 let letter = letter as u8;
                 if is_key_pressed(key) {
-                    for id in &assets.menu_bar {
-                        if let Some(index) = assets.menus[id]
+                    // The first item carrying the key answers it; a disabled one answers
+                    // with nothing.
+                    let found = assets.menu_bar.iter().find_map(|id| {
+                        assets.menus[id]
                             .items
                             .iter()
                             .position(|item| item.key.to_ascii_uppercase() == letter)
-                            && self.supported(*id, index + 1, state)
-                        {
-                            return Some(Action::Application(ApplicationAction::Menu(
-                                *id,
-                                index + 1,
-                            )));
-                        }
+                            .map(|index| (*id, index + 1))
+                    });
+                    if let Some((id, item)) = found {
+                        return self
+                            .supported(id, item, state)
+                            .then_some(Action::Application(ApplicationAction::Menu(id, item)));
                     }
                 }
             }

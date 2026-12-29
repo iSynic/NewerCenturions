@@ -177,9 +177,10 @@ pub(super) fn apply_region(
             let table = RegionTable(&position.region_state);
             let id = table.avoidance_dialogue(region)?.wrapping_abs();
             let sound = table.avoidance_sound(region)?;
-            position.presentation = Some(Presentation::Avoidance {
+            let text = super::dialogue(map, state, id)?;
+            state.exploration.as_mut().unwrap().presentation = Some(Presentation::Avoidance {
                 region: region as u8,
-                text: map.dialogue(id)?,
+                text,
             });
             Ok(vec![
                 Event::Sound { resource_id: sound },

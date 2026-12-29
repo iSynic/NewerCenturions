@@ -16,6 +16,7 @@ pub fn initialize_active_turn(
     combat: &mut Combat,
     warriors: &mut [Warrior],
     mission: &centurions_content::mission::OpeningMission,
+    extra_row: &mut Vec<u8>,
     random: &mut RandomState,
 ) -> Result<(Vec<Event>, bool), RuleError> {
     let body = combat
@@ -40,14 +41,18 @@ pub fn initialize_active_turn(
             .turn_macro()?
             != 0
     {
-        let turn = crate::combat::final_turn_stories::initialize(
+        let turn = crate::combat::final_turn_stories::initialize_over(
             combat,
             warriors,
             mission,
             &tables.monsters,
             &tables.encounters,
+            extra_row,
             random,
         )?;
+        if let Some(record) = turn.extra_record {
+            *extra_row = record;
+        }
         let events = turn_feedback(mission, turn.effects)?;
         return finish_enemy_setup(combat, body, events, turn.skipped_turn);
     }
@@ -266,6 +271,8 @@ fn select_turn_inner(
         state.clear_targets();
         state.bandage_ready = 1;
         state.globals.item_used = 0;
+        state.globals.memory_spell = 0;
+        state.globals.reload_shot = 0;
     }
     let c = state
         .combat
@@ -332,12 +339,19 @@ fn select_turn_inner(
                 reset_confusion = false;
             }
             c.battle_order_index += 1;
+            state.globals.nothing_in_reach = 0;
             c.spell_queue = spells::tick_fields(&c.spell_queue, c.battle_order_index as i16)?;
             // With no monsters left, getup returns before clearing field use and
-            // emptying the queue.
+            // emptying the queue. Any pending direct death still dispatches first.
             if !c.kill_counts.has_remaining() {
-                let actor = c.active_body().unwrap_or(0);
-                events.extend(finish_action(state, content, actor, true)?);
+                if c.direct_death.is_some() {
+                    let actor = c.active_body().unwrap_or(0);
+                    events.extend(finish_action(state, content, actor, true)?);
+                } else {
+                    state.target_quantity = None;
+                    super::death::store_last_defeated(state)?;
+                    events.extend(super::finish_victory(state, content)?);
+                }
                 return Ok(events);
             }
             c.collide_check = spells::reset_used(&c.collide_check)?;
@@ -405,6 +419,9 @@ fn select_turn_inner(
             body,
             round: c.combat_round,
         });
+        if !c.kill_counts.has_remaining() {
+            events.extend(super::finish_victory(state, content)?);
+        }
         return Ok(events);
     }
     Err(RuleError::Invalid("no active combatant".into()))

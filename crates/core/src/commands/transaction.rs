@@ -151,6 +151,7 @@ impl ExecutionKind {
                 | Command::ToggleCombatAuto { .. }
                 | Command::RequestCombatEscape
                 | Command::ViewCombatBody { .. }
+                | Command::CloseCombatWeapons
                 | Command::BeginFireTargets
                 | Command::BeginPsiTargeting { .. }
                 | Command::AdjustTargetQuantity { .. }
@@ -175,9 +176,16 @@ impl ExecutionKind {
                 | Command::DropToCrate { .. }
                 | Command::JoinItems { .. }
                 | Command::SplitItem { .. }
+                | Command::PressWeapon { .. }
+                | Command::ChangeWeapon { .. }
+                | Command::OpenTrade { .. }
+                | Command::ChooseOwner { .. }
+                | Command::ChooseListedItem { .. }
+                | Command::RestoreItemsWindow { .. }
+                | Command::ChooseShopFamily { .. }
+                | Command::ViewOwner { .. }
                 | Command::TransferItem { .. }
                 | Command::OpenShop
-                | Command::CloseShop
                 | Command::BuyItem { .. }
                 | Command::SellItem { .. }
                 | Command::SetWarriorAppearance { .. }
@@ -185,6 +193,7 @@ impl ExecutionKind {
                 | Command::InspectInventory { .. }
                 | Command::OpenInventory { .. }
                 | Command::SwitchInventoryOwner { .. }
+                | Command::SwitchStripOwner { .. }
                 | Command::ScrollInventory { .. }
                 | Command::HighlightInventoryRow { .. }
                 | Command::ShowItemInformation { .. }
@@ -200,6 +209,7 @@ impl ExecutionKind {
                 | Command::EditCarriedItem { .. }
                 | Command::EditWarriorLevel { .. }
                 | Command::EditWarriorScans { .. }
+                | Command::FilePrep
         );
         let melee_input = matches!(
             command,

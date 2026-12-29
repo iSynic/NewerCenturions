@@ -1,16 +1,16 @@
 //! Controls presentation.
 use super::{Action, Control};
 use crate::assets::Assets;
-use centurions_content::{ContentError, Warrior};
+use centurions_content::ContentError;
+use centurions_core::Session;
 use macroquad::prelude::*;
 
-/// Fills the scenario text's name tokens with the squad members' names; a text whose member
+/// Fills the scenario text's name tokens with the names the game shows now; a text whose member
 /// records cannot be read is shown as written.
 ///
 /// Original: textbox
-pub(crate) fn authored_text(text: &str, warriors: &[Warrior]) -> String {
-    centurions_core::story::text::substitute_names(text, warriors)
-        .unwrap_or_else(|_| text.to_owned())
+pub(crate) fn authored_text(text: &str, state: &Session) -> String {
+    centurions_core::story::text::session_names(text, state).unwrap_or_else(|_| text.to_owned())
 }
 /// Draws a labelled button, grey when it is not available, and adds its control.
 pub(super) fn button(

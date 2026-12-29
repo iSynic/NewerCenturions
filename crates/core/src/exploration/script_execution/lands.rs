@@ -1,7 +1,7 @@
 //! Script operations that edit or enter another land, move the party, and set
 //! land light and game time.
 use super::super::abandon_script;
-use super::{ExtraIndex, Operation, ScriptStep, load_extra};
+use super::{Operation, ScriptStep, load_extra};
 use crate::{Event, MapState, Presentation, RuleError, Session};
 use centurions_content::Content;
 use centurions_content::mission::OpeningMission;
@@ -135,7 +135,7 @@ pub(super) fn travel(
         // Travel, and teleport-activate, which then starts any event at the
         // destination.
         Operation::Travel | Operation::TeleportActivate => {
-            let extra = &load_extra(&mut state.globals, map, ExtraIndex::Signed(parameter), None)?;
+            let extra = &load_extra(&mut state.globals, map, parameter, None)?;
             let destination = TravelExtra(extra);
             let target = destination.map(position.map)?;
             let x = destination.x(position.x)?;
@@ -180,7 +180,7 @@ pub(super) fn travel(
             let extra = &load_extra(
                 &mut state.globals,
                 map,
-                ExtraIndex::Signed(parameter),
+                parameter,
                 Some("story extras unavailable"),
             )?;
             let extra = ShiftPartyExtra(extra);
@@ -211,7 +211,7 @@ pub(super) fn travel(
             let extra = &load_extra(
                 &mut state.globals,
                 map,
-                ExtraIndex::Signed(parameter),
+                parameter,
                 Some("story extras unavailable"),
             )?;
             let extra = BoatCampingExtra(extra);
@@ -238,7 +238,7 @@ pub(super) fn travel(
             let extra = &load_extra(
                 &mut state.globals,
                 map,
-                ExtraIndex::Signed(parameter),
+                parameter,
                 Some("story extras unavailable"),
             )?;
             let extra = LandLightExtra(extra);
@@ -259,7 +259,7 @@ pub(super) fn travel(
             let extra = &load_extra(
                 &mut state.globals,
                 map,
-                ExtraIndex::Signed(parameter),
+                parameter,
                 Some("story extras unavailable"),
             )?;
             (position.day, position.hour, position.minute) =

@@ -1,6 +1,6 @@
 //! "Branch on" script operations that jump to another action or encounter.
 use super::super::{active_table, finish_script, present_menu, present_typed, unsupported};
-use super::{ENCOUNTER_SOUND, ExtraIndex, Operation, ScriptStep, load_extra};
+use super::{ENCOUNTER_SOUND, Operation, ScriptStep, load_extra};
 use crate::{Event, RuleError, Session};
 use centurions_content::mission::OpeningMission;
 use centurions_content::records::{
@@ -36,7 +36,7 @@ pub(super) fn execute(
     let extra = &load_extra(
         &mut state.globals,
         map,
-        ExtraIndex::Signed(parameter),
+        parameter,
         Some("story extras unavailable"),
     )?;
     let e = |offset: usize| word(extra, offset);

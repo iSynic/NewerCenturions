@@ -389,6 +389,7 @@ fn approach(
             turn.buffs,
             &mut globals.buffers,
             globals.display_writers,
+            globals.bare_hand_bonus,
             globals.neighbor_mask.as_mut().map(|mask| NeighborScan {
                 char_select_new: globals.char_select_new,
                 party_track: mask,

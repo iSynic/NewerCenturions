@@ -29,9 +29,13 @@ pub(super) fn draw(assets: &Assets, playback: &Playback) {
     match playback.result_slot {
         Some(ResultSlot::Spell { icon, area }) => spell_icon(assets, icon, area),
         Some(ResultSlot::Target { icon, size }) => {
-            // showresults erases the rectangle, then plots into it inset 16 on
-            // each axis the size class does not extend.
-            draw_rectangle(RESULT.x, RESULT.y, RESULT.w, RESULT.h, WHITE);
+            // showresults erases the rectangle to window 128's 'ppat' 131 background,
+            // then plots into it inset 16 on each axis the size class does not extend.
+            crate::assets::fill_pattern(
+                &assets.movie_background,
+                RESULT,
+                vec2(0., crate::layout::MENU_BAR),
+            );
             let mut rect = RESULT;
             if size == 0 || size == 2 {
                 rect.y += 16.;

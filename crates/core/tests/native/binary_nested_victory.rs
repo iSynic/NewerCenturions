@@ -41,6 +41,7 @@ fn controlled_battle(
             }
         }
         combat::lifecycle::kill_body(arena, &mut state.warriors, 10).unwrap();
+        arena.kill_counts.num_enemy = arena.kill_counts.kill_mon.wrapping_add(1);
     } else {
         assert_eq!(arena.battle, 15);
         let battle = centurions_content::combat::BattleRecord::read(&tables.battles, 15).unwrap();
@@ -53,11 +54,11 @@ fn controlled_battle(
             &mut random,
         )
         .unwrap();
+        // This outer command control acknowledges the skipped child combat as won;
+        // native booty itself is entered directly by the independent receipt.
+        arena.kill_counts.kill_mon = arena.kill_counts.num_enemy;
     }
     let generated = record_bytes(&arena.roster.records);
-    // This outer command control acknowledges the skipped child combat as won;
-    // native booty itself is entered directly by the independent receipt.
-    arena.kill_counts.kill_mon = arena.kill_counts.num_enemy;
     for record in &mut arena.roster.records {
         record.bytes[0x110..0x112].fill(0);
     }
@@ -138,6 +139,10 @@ fn nested_battle_rewards_consume_count_once_and_preserve_backing_records() {
                 let generated =
                     controlled_battle(&mut state, &content, before.warriors, before.random);
                 if battles == 2 {
+                    // The fixture invokes emptyque directly after a spell kill, not from getup.
+                    if let Some(story) = state.combat_story.as_mut() {
+                        story.resume_turn = false;
+                    }
                     assert_eq!(generated, original.bytes("generated"));
                     support::assert_rng(
                         &state.random,

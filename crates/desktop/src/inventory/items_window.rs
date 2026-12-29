@@ -47,6 +47,8 @@ const HIGHLIGHT: i16 = 174;
 const UNHIGHLIGHT: i16 = 173;
 /// The cicn that marks the owner in the member strip.
 const OWNER: i16 = 145;
+/// The cicn laid over Trade in a battle.
+const TRADE_COVER: i16 = 0;
 
 /// A control of the Items window placed on the screen: its CNTL rectangle in the small window,
 /// moved right by the 800 by 600 shift and down by the menu bar.
@@ -130,33 +132,22 @@ impl Inventory {
         };
         let records = warrior.inventory().unwrap_or_default();
         let row = self.settled_row(records.len()).max(0) as usize;
-        for display in 0..ROWS {
-            if self.unhighlighted & (1 << display) != 0
-                && let Some(icon) = assets.icons.get(&UNHIGHLIGHT)
-            {
-                crate::assets::texture_in(icon, highlight(display));
-            }
-            let top = layout::MENU_BAR + 15. + display as f32 * 40.;
-            crate::assets::fill_pattern(
-                &assets.list_background,
-                Rect::new(10., top, 274. + shift, 32.),
-                window,
-            );
-            if display == row
-                && let Some(icon) = assets.icons.get(&HIGHLIGHT)
-            {
-                crate::assets::texture_in(icon, highlight(display));
-            }
-            if let Some(item) = records.get(self.scroll[0] + display) {
-                self.draw_pack_row(content, assets, item, vec2(10., top));
-            }
-        }
+        self.draw_rows(content, assets, &records, row, shift);
         controls.push(Control {
             rect: Rect::new(0., layout::MENU_BAR + 20., 250. + shift, 440.),
             enabled: true,
             action: Action::Inventory(InventoryAction::List),
         });
         assets.panel(6, place(Rect::new(284., 341., 356., 119.), shift));
+        if state.combat.is_some()
+            && let Some(icon) = assets.icons.get(&TRADE_COVER)
+        {
+            let trade = place(TRADE, shift);
+            crate::assets::texture_in(
+                icon,
+                Rect::new(trade.x + 9., trade.y + 9., trade.w - 18., trade.h - 18.),
+            );
+        }
         for (rect, action) in [
             (USE, InventoryAction::Use),
             (VIEW, InventoryAction::Information),
@@ -211,6 +202,8 @@ impl Inventory {
             layout::YELLOW_COLOR,
         );
         self.draw_warrior_panel(content, state, assets, owner, shift);
+        self.lists
+            .draw_buttons(assets, vec2(285. + shift, layout::MENU_BAR), controls);
         if large
             && let Some(item) = records.get(self.scroll[0] + row)
             && let Some(map) = state.land(content)
@@ -219,6 +212,47 @@ impl Inventory {
         }
         self.draw_information(content, state, assets, controls);
         self.draw_ammunition(assets, controls);
+        self.draw_weapons(state, assets, controls);
+        self.lists.draw_menu(state, assets, controls);
+    }
+
+    /// The eleven rows over the list pattern with the highlight. While a scroll arrow is held the
+    /// highlight gives way to cicn 173; each row the arrow moves the list shows at once.
+    ///
+    /// Original: items, updateitems
+    fn draw_rows(
+        &self,
+        content: &Content,
+        assets: &Assets,
+        records: &[InventoryRecord],
+        row: usize,
+        shift: f32,
+    ) {
+        let window = vec2(0., layout::MENU_BAR);
+        let held = self.held_arrow.is_some();
+        for display in 0..ROWS {
+            let cell = highlight(display);
+            if (self.unhighlighted & (1 << display) != 0 || (held && display == row))
+                && let Some(icon) = assets.icons.get(&UNHIGHLIGHT)
+            {
+                crate::assets::texture_in(icon, cell);
+            }
+            let top = layout::MENU_BAR + 15. + display as f32 * 40.;
+            crate::assets::fill_pattern(
+                &assets.list_background,
+                Rect::new(10., top, 274. + shift, 32.),
+                window,
+            );
+            if display == row
+                && !held
+                && let Some(icon) = assets.icons.get(&HIGHLIGHT)
+            {
+                crate::assets::texture_in(icon, cell);
+            }
+            if let Some(item) = records.get(self.scroll[0] + display) {
+                self.draw_pack_row(content, assets, item, vec2(10., top));
+            }
+        }
     }
 
     /// One row of the pack: the worn background behind the icon, the icon, the name with the
@@ -278,7 +312,8 @@ impl Inventory {
     }
 
     /// The member strip: each member's portrait cicn at 22 pixels with the owner marked, and a
-    /// click target on every member's cell inside the strip's control.
+    /// click target on every member's cell inside the strip's control; the rest of the control
+    /// answers as the owner's own cell.
     ///
     /// Original: items
     fn draw_member_strip(
@@ -289,6 +324,15 @@ impl Inventory {
         controls: &mut Vec<Control>,
     ) {
         let strip = place(STRIP, shift);
+        // A click inside the strip on no other member's cell keeps the owner.
+        controls.push(Control {
+            rect: strip,
+            enabled: true,
+            action: Action::Inventory(InventoryAction::Warrior {
+                side: 0,
+                member: self.members[0],
+            }),
+        });
         for (member, warrior) in state.warriors.iter().enumerate() {
             let cell = strip_cell(member, shift, false);
             if let Some(image) = warrior

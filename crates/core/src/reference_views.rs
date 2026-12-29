@@ -1,11 +1,12 @@
 use crate::story::allies::ALLY_BYTES;
 use crate::{Event, RuleError, Session};
 use centurions_content::combat::MONSTER_BYTES;
-use centurions_content::records::MapNote;
+use centurions_content::records::{EnemyRecord, MapNote};
 use centurions_content::{Content, span, ui, word};
 
-/// Shows a note the party holds: its record and text. A nonzero show value names a movie, which
-/// replaces everything else and needs no map, picture or text. Refused when the note is not held,
+/// Shows a note the party holds: its record and text, held up by a flash that waits for a click.
+/// A nonzero show value names a movie, which replaces everything else and needs no map, picture
+/// or text. Refused when the note is not held,
 /// when the movie is not installed, when a note without a picture names a map the scenario lacks
 /// or draws its section in cells of no size, or when its picture is not installed.
 ///
@@ -43,12 +44,21 @@ pub fn note(state: &Session, content: &Content, index: usize) -> Result<Vec<Even
         return Err("note picture unavailable in installed resources".into());
     }
     let text = ui::pascal_text(&record[84..])?;
-    Ok(vec![Event::NoteViewed {
-        index,
-        record,
-        text,
-    }])
+    // The note stays up under a flash that waits for a click, and the flash opens with its sound.
+    Ok(vec![
+        Event::NoteViewed {
+            index,
+            record,
+            text,
+        },
+        Event::Sound {
+            resource_id: NOTE_FLASH_SOUND,
+        },
+    ])
 }
+
+/// The sound of the flash that holds a note up until the player clicks.
+const NOTE_FLASH_SOUND: i16 = 30005;
 
 /// The bestiary entries: the records before the terminator, minus hidden ones. Without a shipped
 /// archive table they are sorted by name byte by byte.
@@ -88,8 +98,11 @@ pub fn archive_entries(
     Ok(entries)
 }
 
-/// Shows the record of a bestiary creature with its description, or of a held-over ally, which has
-/// no description. Refused when the entry is not available.
+/// Shows a bestiary creature's record and description: the creature of an Archives entry, or the
+/// creature a held-over ally was made from, which the Allies menu finds by the ally's bestiary
+/// number. Refused when the entry is not available.
+///
+/// Original: beast
 pub fn view(
     state: &Session,
     content: &Content,
@@ -97,14 +110,15 @@ pub fn view(
     ally: bool,
 ) -> Result<Vec<Event>, RuleError> {
     let map = state.land(content).ok_or("creature scenario unavailable")?;
-    let (record, description) = if ally {
+    let creature = if ally {
         if index >= state.held_over {
             return Err("ally entry unavailable".into());
         }
-        (
-            span(&state.holdover, index * ALLY_BYTES, ALLY_BYTES)?.to_vec(),
-            String::new(),
-        )
+        let record = span(&state.holdover, index * ALLY_BYTES, ALLY_BYTES)?;
+        usize::try_from(EnemyRecord::from_bytes(record).monster_id())
+            .ok()
+            .filter(|number| *number != 0)
+            .ok_or("ally bestiary number unavailable")?
     } else {
         if !archive_entries(state, content)?
             .iter()
@@ -112,15 +126,15 @@ pub fn view(
         {
             return Err("archive entry unavailable".into());
         }
-        let record = span(
-            &map.combat.as_ref().unwrap().monsters,
-            index * MONSTER_BYTES,
-            MONSTER_BYTES,
-        )?
-        .to_vec();
-        let text = span(&map.creature_descriptions, index * 256, 256)?;
-        (record, ui::pascal_text(text)?)
+        index
     };
+    let monsters = &map
+        .combat
+        .as_ref()
+        .ok_or("creature table unavailable")?
+        .monsters;
+    let record = span(monsters, creature * MONSTER_BYTES, MONSTER_BYTES)?.to_vec();
+    let description = ui::pascal_text(span(&map.creature_descriptions, creature * 256, 256)?)?;
     Ok(vec![Event::CreatureViewed {
         index,
         ally,
@@ -130,8 +144,14 @@ pub fn view(
 }
 
 /// The portrait of a selected body in battle shows the creature as it is now,
-/// including changed conditions.
-pub fn combat_body(state: &Session, content: &Content, body: i16) -> Result<Vec<Event>, RuleError> {
+/// including changed conditions; the page has no description.
+///
+/// Original: beast
+pub fn combat_body(
+    state: &Session,
+    _content: &Content,
+    body: i16,
+) -> Result<Vec<Event>, RuleError> {
     crate::combat::controls::actor(state)?;
     if (0..state.warriors.len() as i16).contains(&body) {
         return Ok(vec![]);
@@ -146,15 +166,10 @@ pub fn combat_body(state: &Session, content: &Content, body: i16) -> Result<Vec<
         .ok_or("combat body missing")?
         .bytes
         .clone();
-    let map = state
-        .land(content)
-        .ok_or("combat description map missing")?;
-    let definition = usize::try_from(word(&record, 0)?).map_err(|_| "combat definition invalid")?;
-    let description = ui::pascal_text(span(&map.creature_descriptions, definition * 256, 256)?)?;
     Ok(vec![Event::CreatureViewed {
         index: body as usize,
         ally: false,
         record,
-        description,
+        description: String::new(),
     }])
 }

@@ -3,7 +3,7 @@ mod access;
 mod the_shop;
 pub use the_shop::TheShop;
 mod generated_stock;
-pub use access::Access;
+pub use access::{Access, trade, window_opened};
 use access::{active, refused};
 pub(crate) use access::{alter, close, command_allowed, open, validate, visit, visit_restricted};
 mod catalog;

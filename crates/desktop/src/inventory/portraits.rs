@@ -37,9 +37,10 @@ fn strip_cell(side: usize, member: usize) -> Rect {
 }
 
 impl Inventory {
-    /// Draws each list's strip of small portraits and adds a click target for
-    /// every member the lists are not already showing. A list's strip leaves
-    /// out the member the other list shows and marks its own.
+    /// Draws each list's strip of small portraits and adds a click target for every member's
+    /// cell. A cell is erased to the window's background before its portrait goes in; a list's
+    /// strip leaves out the member the other list shows and marks its own. In a shop the right
+    /// strip marks the second owner, none while the stock shows.
     ///
     /// Original: updateport, choice
     pub(super) fn draw_strips(
@@ -48,19 +49,20 @@ impl Inventory {
         assets: &Assets,
         controls: &mut Vec<Control>,
     ) {
-        let shop = Self::shop(state);
-        let shown = [Some(self.members[0]), (!shop).then_some(self.members[1])];
+        let shown = [Some(self.members[0]), self.right_owner(state)];
         for (member, warrior) in state.warriors.iter().enumerate() {
-            let image = warrior
+            let Some(image) = warrior
                 .record()
                 .portrait()
                 .ok()
-                .and_then(|id| assets.portraits.get(&id));
+                .and_then(|id| assets.portraits.get(&id))
+            else {
+                continue;
+            };
             for side in 0..2 {
                 let cell = strip_cell(side, member);
-                if shown[1 - side] != Some(member)
-                    && let Some(image) = image
-                {
+                super::view::erase(assets, cell);
+                if shown[1 - side] != Some(member) {
                     crate::assets::texture_in(image, cell);
                 }
                 if shown[side] == Some(member)
@@ -70,13 +72,10 @@ impl Inventory {
                 }
             }
         }
-        // A member button only answers within its own bounds, which the right
-        // strip's second column overhangs.
-        for (side, strip) in STRIPS.iter().enumerate().take(if shop { 1 } else { 2 }) {
+        // A member button only answers within its own bounds, which the right strip's second
+        // column overhangs; a shown member's cell only sounds.
+        for (side, strip) in STRIPS.iter().enumerate() {
             for member in 0..state.warriors.len() {
-                if shown.contains(&Some(member)) {
-                    continue;
-                }
                 if let Some(rect) = strip_cell(side, member).intersect(*strip) {
                     controls.push(Control {
                         rect,

@@ -318,3 +318,5 @@ mod outdoor_allied_commands;
 mod outdoor_item_commands;
 #[path = "boating_reference.rs"]
 mod boating_reference;
+#[path = "oracle_parity_regressions.rs"]
+mod oracle_parity_regressions;

@@ -42,8 +42,14 @@ fn continue_saved(state: &mut Session, content: &Content) {
 }
 
 fn dialogue(state: &Session) -> Option<i16> {
-    match state.exploration.as_ref().unwrap().presentation {
+    let p = state.exploration.as_ref().unwrap();
+    match p.presentation {
         Some(Presentation::Dialogue { id, .. }) => Some(id),
+        Some(Presentation::Question { .. }) => {
+            let s = p.script.as_ref().unwrap();
+            let prev = usize::from(s.cursor).checked_sub(2)?;
+            word(&s.record, 24 + prev * 2).ok()
+        }
         _ => None,
     }
 }

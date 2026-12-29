@@ -1,4 +1,4 @@
-use centurions_core::Command;
+use centurions_core::{Command, Session};
 use macroquad::prelude::*;
 use std::collections::VecDeque;
 
@@ -56,15 +56,45 @@ pub struct UiState {
     /// as it draws: a monster's icon number or a warrior's weapon number. Nothing else the
     /// game draws leaves a figure here that is modelled, so it starts at zero.
     pub panel_scratch: std::cell::Cell<i16>,
-    /// The logical pointer while the left button is held, for downbutton's look.
+    /// The control strip as it was last drawn, which a monster's turn leaves standing.
+    pub strip: std::cell::Cell<ControlStrip>,
+    /// The logical pointer in the window, for hover highlights and quickinfo.
+    pub pointer: Option<Vec2>,
+    /// The logical pointer while the left button is held, for downbutton's look and dragged icons.
     pub held_pointer: Option<Vec2>,
     /// The action picker's boxes the player has ticked since it opened: a box ticked and then
     /// cleared shows the empty box picture instead of the first look.
     pub ticked_actions: std::cell::Cell<[bool; 8]>,
     /// The map, square, Wizard Eye and screen size the party last looked from.
     pub sight: Option<(i32, i32, i32, [u8; 2], bool)>,
+    /// The screen as it was before a new stage's land was loaded, with the stage name flashed
+    /// over it, kept until that flash is dismissed.
+    pub stage_backdrop: Option<(Session, centurions_core::feedback::GameFeedback)>,
 }
 impl UiState {
+    /// Lets a new stage's backdrop go once the stage name flashed over it has left the queue.
+    pub fn settle_stage_backdrop(&mut self) {
+        if self
+            .stage_backdrop
+            .as_ref()
+            .is_some_and(|(_, flash)| !self.feedback.queue.contains(flash))
+        {
+            self.stage_backdrop = None;
+        }
+    }
+    /// The session to draw: a playing combat command's pre-command copy until each step plays,
+    /// or the screen as it was before a new stage while the stage name is flashed over it;
+    /// otherwise the session itself.
+    ///
+    /// Original: newland, Displaymissionname
+    pub fn shown<'a>(&'a self, state: &'a Session) -> &'a Session {
+        match (&self.playback, &self.stage_backdrop) {
+            (Some(playback), _) => &playback.session,
+            (None, Some((backdrop, _))) => backdrop,
+            (None, None) => state,
+        }
+    }
+
     /// Whether the 800 by 600 preference is on, which shows the large field view.
     pub fn large_field(&self) -> bool {
         self.preferences
@@ -75,6 +105,17 @@ impl UiState {
         crate::layout::field_window(self.large_field())
     }
 }
+/// What the control strip last showed: the squad row pressed and the row raised before it, the
+/// warrior whose special skills the capture control shows (none while the control is greyed),
+/// and whether the Psi control is greyed.
+#[derive(Clone, Copy, Default)]
+pub struct ControlStrip {
+    pub pressed: Option<usize>,
+    pub raised: Option<usize>,
+    pub capture: Option<usize>,
+    pub psi_greyed: bool,
+}
+
 /// An outdoor spell effect playing at a map cell: its cicn base, place, size and
 /// frame timing.
 pub struct OutdoorAnimation {
@@ -178,7 +219,7 @@ mod combat_panel;
 mod panels;
 use combat_panel::draw_combat_information;
 pub use panels::draw_specials;
-use panels::{draw_clinic, draw_survivors, equipped_ammunition_reserve};
+use panels::{draw_clinic, draw_survivors};
 
 mod state;
 

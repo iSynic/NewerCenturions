@@ -100,21 +100,14 @@ pub(in crate::commands) fn execute(
             if !warrior_management_available(state) {
                 return Err(RuleError::Refused { feedback: vec![] });
             }
-            let owner = if portrait { "/Portraits" } else { "/Tacticals" };
-            let first = if portrait { 257 } else { 9257 };
-            if !(first..first + 120).contains(&resource)
-                || !content
-                    .resources
-                    .iter()
-                    .any(|r| r.original.ends_with(owner) && r.r#type == "cicn" && r.id == resource)
-            {
-                return Err(RuleError::Invalid(
-                    "warrior appearance resource is unavailable".into(),
-                ));
-            }
             let record = state.warriors.get_mut(warrior).ok_or_else(|| {
                 RuleError::Invalid("appearance warrior is outside the squad".into())
             })?;
+            if !crate::creation::choosable_figure(record.record().race()?, resource, portrait) {
+                return Err(RuleError::Invalid(
+                    "warrior appearance is outside the picker".into(),
+                ));
+            }
             record.record_mut().set_appearance(portrait, resource);
             Ok(vec![Event::Sound { resource_id: 130 }])
         }

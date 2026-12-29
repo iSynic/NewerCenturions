@@ -240,7 +240,8 @@ pub(crate) struct TurnProgram {
     pub cursor: u8,
 }
 
-/// Sets up a turn in the final encounter. An error changes nothing.
+/// Sets up a turn in the final encounter, starting from an empty extra row. An error changes
+/// nothing.
 ///
 /// Original: getup
 pub fn initialize(
@@ -256,23 +257,58 @@ pub fn initialize(
         warriors,
         mission,
         definitions,
-        extras,
+        (extras, &[]),
         random,
         false,
     )
     .map(|(result, _)| result)
 }
 
-/// Sets up a monster's turn, handing back any script the session must run.
+/// Sets up a turn in the final encounter, reading its extra records over the battle's current extra
+/// row. An error changes nothing.
+///
+/// Original: getup
+pub(crate) fn initialize_over(
+    combat: &mut Combat,
+    warriors: &mut [Warrior],
+    mission: &OpeningMission,
+    definitions: &[u8],
+    extras: &[u8],
+    extra_row: &[u8],
+    random: &mut RandomState,
+) -> Result<FinalTurn, RuleError> {
+    initialize_impl(
+        combat,
+        warriors,
+        mission,
+        definitions,
+        (extras, extra_row),
+        random,
+        false,
+    )
+    .map(|(result, _)| result)
+}
+
+/// Sets up a monster's turn, handing back any script the session must run. The script reads its
+/// extra records over the battle's current extra row.
 pub(crate) fn initialize_for_session(
     combat: &mut Combat,
     warriors: &mut [Warrior],
     mission: &OpeningMission,
     definitions: &[u8],
     extras: &[u8],
+    extra_row: &[u8],
     random: &mut RandomState,
 ) -> Result<(FinalTurn, Option<TurnProgram>), RuleError> {
-    initialize_impl(combat, warriors, mission, definitions, extras, random, true)
+    initialize_impl(
+        combat,
+        warriors,
+        mission,
+        definitions,
+        (extras, extra_row),
+        random,
+        true,
+    )
 }
 
 /// Sets up a monster's turn: its turn script runs by chance, and with `dispatch` an operation this
@@ -282,7 +318,7 @@ fn initialize_impl(
     warriors: &mut [Warrior],
     mission: &OpeningMission,
     definitions: &[u8],
-    extras: &[u8],
+    (extras, extra_row): (&[u8], &[u8]),
     random: &mut RandomState,
     dispatch: bool,
 ) -> Result<(FinalTurn, Option<TurnProgram>), RuleError> {
@@ -319,6 +355,7 @@ fn initialize_impl(
     let mut next_random = random.clone();
     let mut result = FinalTurn::default();
     let mut program = None;
+    let mut row = extra_row.to_vec();
     let chance = EnemyRecord::from_bytes(bytes).turn_macro_chance()?;
     // A monster's turn script runs even while death scripts are running.
     if next_random.bound(100) <= chance {
@@ -331,8 +368,9 @@ fn initialize_impl(
                 9 => result.effects.push(TurnEffect::Sound(value)),
                 1 => result.effects.push(TurnEffect::Text(value)),
                 124 | 120 => {
-                    let extra = span(extras, value as usize * 10, 10)?;
-                    result.extra_record = Some(extra.to_vec());
+                    let extra =
+                        &crate::exploration::read_extra_into(&mut row, extras, value as u16);
+                    result.extra_record = Some(extra.clone());
                     if opcode == 124 {
                         spawn(
                             &mut next,

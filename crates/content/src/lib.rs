@@ -23,11 +23,6 @@ pub use bytes::word;
 
 /// Size of a warrior record.
 pub const WARRIOR_BYTES: usize = 0xc42;
-/// The two messages shown for a character of the old format.
-const OLD_FORMAT_WARRIOR_MESSAGES: [&str; 2] = [
-    "Some of these characters are of the old format and are not compatible with this version. (Click)",
-    "You will have to create new characters.  This program must now quit. (Click)",
-];
 /// Size of an item definition.
 pub const ITEM_BYTES: usize = 150;
 /// Size of one item a warrior carries.
@@ -107,15 +102,11 @@ impl Warrior {
         })
     }
 
-    /// Refuses a warrior of the old format, whose record opens with a word below 1, with
-    /// the messages the original shows before it quits.
+    /// Whether the warrior is of the old format, whose record opens with a word below 1.
     ///
     /// Original: bandaid
-    pub fn require_current_format(&self) -> Result<(), ContentError> {
-        if self.record().version()? < 1 {
-            return Err(ContentError::Invalid(OLD_FORMAT_WARRIOR_MESSAGES.join(" ")));
-        }
-        Ok(())
+    pub fn old_format(&self) -> Result<bool, ContentError> {
+        Ok(self.record().version()? < 1)
     }
 
     /// The warrior's current stamina.

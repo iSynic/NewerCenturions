@@ -8,10 +8,6 @@ use centurions_content::Content;
 use centurions_core::{Command, Event, Session, apply};
 use macroquad::prelude::*;
 
-/// Item editor (DITL 141) control 2, which commits the draft and closes like
-/// item 1 (Done).
-pub const ITEM_EDITOR_CLOSE: usize = 2;
-
 /// The icon drawn behind the picture of an equipped item.
 const EQUIPPED_ICON: i16 = 176;
 

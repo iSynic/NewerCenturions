@@ -78,6 +78,7 @@ pub(crate) fn apply(
         saved.money = state.party_currency;
         state.party_currency = 0;
         let mut globals = vec![];
+        let retained_record = state.globals.inventory_record.clone();
         for (member, warrior) in state.warriors.iter_mut().enumerate() {
             saved.money = saved
                 .money
@@ -86,7 +87,13 @@ pub(crate) fn apply(
             let records = warrior.inventory()?;
             saved.items[member * 100..member * 100 + records.len()].clone_from_slice(&records);
             for slot in 0..100 {
-                globals.extend(equipment::force_drop(warrior, slot, content, mission)?);
+                globals.extend(equipment::force_drop(
+                    warrior,
+                    slot,
+                    content,
+                    mission,
+                    &retained_record,
+                )?);
             }
             InventorySlotsMut(&mut warrior.bytes).set_count(0);
         }
@@ -99,6 +106,9 @@ pub(crate) fn apply(
     let mut saved = state.confiscated.take().unwrap();
     let mut displaced = Vec::new();
     let mut globals = vec![];
+    let retained_record = state.globals.inventory_record.clone();
+    // Weighing each pack loads its items in turn, so the last item weighed stays loaded.
+    let mut weighed = None;
     for (member, warrior) in state.warriors.iter_mut().enumerate() {
         InventorySlotsMut(&mut warrior.bytes).set_count(0);
         for slot in 0..100 {
@@ -113,15 +123,29 @@ pub(crate) fn apply(
             InventorySlotsMut(&mut warrior.bytes).set_count(count);
             warrior.record_mut().set_inventory_slot(slot, record);
             if record.equipped() != 0 {
-                let (restored, _, writes) =
-                    crate::editor_items::equipment_record_restored(warrior, content, slot)?;
-                *warrior = restored;
-                globals.extend(writes);
+                let restored = crate::editor_items::silent_fit(
+                    warrior,
+                    content,
+                    slot,
+                    crate::editor_items::Fit::Wear,
+                    crate::editor_items::Force::Forced,
+                    &retained_record,
+                )?;
+                *warrior = restored.warrior;
+                globals.extend(restored.global_writes);
             }
             saved.items[member * 100 + slot] = InventoryRecord([0; 22]);
         }
         equipment::calculate_weight(warrior, content)?;
+        weighed = warrior
+            .inventory()?
+            .last()
+            .map(|item| item.id())
+            .or(weighed);
         Warrior::read(&warrior.bytes)?;
+    }
+    if let Some(id) = weighed {
+        state.load_item(content, id)?;
     }
     state.apply_equipment_globals(&globals)?;
     saved.active = false;

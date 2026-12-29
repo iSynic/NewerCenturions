@@ -79,7 +79,7 @@ pub(super) fn faction(
 /// party's side (side 0) and the monsters' side.
 ///
 /// Original: bestchoice
-pub(super) fn best_choice(
+pub(crate) fn best_choice(
     (combat, aliases): (&Combat, MapAliases<'_>),
     warriors: &[Warrior],
     areas: &[u8],

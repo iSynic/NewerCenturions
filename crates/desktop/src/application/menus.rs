@@ -4,6 +4,7 @@ use crate::{
     assets::Assets,
     presentation::{Action, Control},
 };
+use centurions_content::Content;
 use centurions_core::{Phase, Presentation, Session};
 use macroquad::prelude::*;
 
@@ -71,6 +72,10 @@ pub(super) mod menu {
         pub const FIRST_SCENARIO: usize = 5;
         /// The last item that names a scenario.
         pub const LAST_SCENARIO: usize = 254;
+        /// The item that installs a scenario, whatever it names.
+        pub const INSTALL: usize = 17;
+        /// The item that removes an installed scenario, whatever it names.
+        pub const UNINSTALL: usize = 18;
     }
     pub mod game_speed {
         /// "Lets Open Her Up!" (speed 1).
@@ -117,6 +122,8 @@ pub(super) mod menu {
     pub mod music {
         /// "Stop Playing Music".
         pub const STOP: usize = 1;
+        /// The title playing now, or word that music has stopped.
+        pub const NOW_PLAYING: usize = 4;
         /// "New Centurions Theme"; titles run through "Energy Overload" (22).
         pub const FIRST_TITLE: usize = 10;
         /// The last item that names a music title.
@@ -131,6 +138,21 @@ pub(super) mod menu {
         pub const LAST_NOTE: usize = 22;
     }
 }
+
+/// Pascal "Activate Warrior Editor", the Character menu's last item until the editor is first
+/// turned off.
+const ACTIVATE_WARRIOR_EDITOR: u32 = 0x40282a;
+/// Pascal "Stop Music", the Music menu's first item while music plays.
+const STOP_MUSIC: u32 = 0x40270a;
+/// Pascal "Music Stoped, Select 'Start Music' To Continue Playing", the Music menu's fourth item
+/// while music is stopped.
+const MUSIC_STOPPED: u32 = 0x402716;
+/// Pascal " ", the text of an Allies menu item that names no ally.
+const NO_ALLY: u32 = 0x404044;
+/// The Allies menu always holds this many items.
+const ALLY_ITEMS: usize = 20;
+/// The last Mission menu item whose scenario is checked for its files.
+const LAST_CHECKED_SCENARIO: usize = 0x77;
 
 impl Application {
     /// Whether menu item `item` of menu `id` can be chosen now; none can while a
@@ -203,11 +225,10 @@ impl Application {
             | (menu::PREFERENCES, preferences::SOUND_VOLUME..=preferences::START_POPUP_HELP) => {
                 true
             }
-            (menu::MISSION, mission::FIRST_SCENARIO..=mission::LAST_SCENARIO) => {
-                self.screen == Screen::Title
-                    && state.phase == Phase::SquadSelection
-                    && item - mission::FIRST_SCENARIO < self.scenario_names.len()
-            }
+            (menu::MISSION, mission::FIRST_SCENARIO..=mission::LAST_SCENARIO) => self
+                .scenario_available
+                .get(item - mission::FIRST_SCENARIO)
+                .is_some_and(|available| *available),
             (menu::GAME, game::LOAD) => self.screen == Screen::Title,
             (menu::GAME, game::REVERT) | (menu::MAPS_NOTES, maps_notes::BRIEFING) => {
                 game && state.phase != Phase::Combat
@@ -309,9 +330,11 @@ impl Application {
     /// The items of menu `id`, with the scenario names, archive names, held-over allies or note
     /// labels filled in where the menu lists them; a note not yet found shows its unknown label.
     /// The Apple menu shows only About: Print Order Form and the divider before the desk
-    /// accessories are left out.
+    /// accessories are left out. The Character menu's last item offers to turn the warrior editor
+    /// on or off, and the Music menu's first and fourth items say whether music plays and which
+    /// title is playing.
     ///
-    /// Original: updatemapmenu
+    /// Original: updatemapmenu, MenuInit
     pub(super) fn menu_items(
         &self,
         id: i16,
@@ -344,29 +367,60 @@ impl Application {
                 }
             }));
         }
-        if matches!(id, 132 | 146) {
-            let names: Vec<_> = if id == 132 {
-                self.archives.iter().map(|(_, name)| name.clone()).collect()
-            } else {
-                (0..state.held_over)
-                    .map(|index| {
-                        centurions_content::combat::monster_name(
-                            &state.holdover[index * 288..(index + 1) * 288],
-                        )
-                        .unwrap_or_default()
-                    })
-                    .collect()
-            };
-            menu.items = names
-                .into_iter()
-                .map(|text| centurions_content::ui::MenuItem {
-                    text,
+        if id == menu::ARCHIVES {
+            menu.items = self
+                .archives
+                .iter()
+                .map(|(_, name)| centurions_content::ui::MenuItem {
+                    text: name.clone(),
                     icon: 0,
                     key: 0,
                     mark: 0,
                     style: 0,
                 })
                 .collect();
+        }
+        if id == menu::ALLIES {
+            menu.items = self.ally_items(state, assets);
+        }
+        if id == menu::CHARACTER
+            && let Some(item) = menu.items.get_mut(menu::character::WARRIOR_EDIT - 1)
+        {
+            let title = if self.editing {
+                crate::game_strings::DEACTIVATE_WARRIOR_EDIT
+            } else if self.warrior_edit_retitled {
+                crate::game_strings::ACTIVATE_WARRIOR_EDIT
+            } else {
+                ACTIVATE_WARRIOR_EDITOR
+            };
+            item.text = assets.game_text.text(title, true).unwrap_or_default();
+        }
+        if id == menu::MUSIC {
+            let stopped = !self.audio.music_enabled;
+            if let Some(item) = menu.items.get_mut(menu::music::STOP - 1) {
+                let title = if stopped {
+                    crate::game_strings::START_MUSIC
+                } else {
+                    STOP_MUSIC
+                };
+                item.text = assets.game_text.text(title, true).unwrap_or_default();
+            }
+            let playing = self
+                .audio
+                .current_music
+                .and_then(|id| usize::try_from(id - 20128).ok())
+                .and_then(|index| menu.items.get(index + menu::music::FIRST_TITLE - 1))
+                .map(|track| track.text.clone());
+            if let Some(item) = menu.items.get_mut(menu::music::NOW_PLAYING - 1) {
+                if stopped {
+                    item.text = assets
+                        .game_text
+                        .text(MUSIC_STOPPED, true)
+                        .unwrap_or_default();
+                } else if let Some(track) = playing {
+                    item.text = track;
+                }
+            }
         }
         if id == 200 {
             menu.items.truncate(3);
@@ -387,6 +441,63 @@ impl Application {
             }));
         }
         menu
+    }
+
+    /// The Allies menu's twenty items: one for each ally held over from the last battle, named
+    /// and showing its icon when the icon number is below 512, then items that name no ally.
+    /// The Menu Manager keeps one byte of the icon number.
+    ///
+    /// Original: updatenpcmenu
+    fn ally_items(
+        &self,
+        state: &Session,
+        assets: &Assets,
+    ) -> Vec<centurions_content::ui::MenuItem> {
+        let blank = assets.game_text.text(NO_ALLY, true).unwrap_or_default();
+        (0..ALLY_ITEMS)
+            .map(|index| {
+                let ally = state
+                    .holdover
+                    .get(index * 288..(index + 1) * 288)
+                    .filter(|_| index < state.held_over)
+                    .map(|bytes| centurions_content::combat::MonsterRecord {
+                        bytes: bytes.to_vec(),
+                    });
+                let (text, icon) = ally.map_or((blank.clone(), 0), |ally| {
+                    let record = ally.record();
+                    let icon = record
+                        .icon()
+                        .ok()
+                        .filter(|icon| (0..512).contains(icon))
+                        .map_or(0, |icon| icon.to_be_bytes()[1]);
+                    (record.name().unwrap_or_default(), icon)
+                });
+                centurions_content::ui::MenuItem {
+                    text,
+                    icon,
+                    key: 0,
+                    mark: 0,
+                    style: 0,
+                }
+            })
+            .collect()
+    }
+
+    /// Notes which Mission menu scenarios can be chosen: those whose level 0 Scenario file is
+    /// found. Items past the last one checked keep their choice.
+    ///
+    /// Original: updatescenarioavail, selectscenario
+    pub(crate) fn scenario_availability(&mut self, content: &Content) {
+        self.scenario_available = self
+            .scenario_names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let file = format!("TheNewCenturions/Scenarios/{name}/0/Scenario");
+                index + menu::mission::FIRST_SCENARIO > LAST_CHECKED_SCENARIO
+                    || content.resources.iter().any(|r| r.original == file)
+            })
+            .collect();
     }
 
     /// Draws the pulled-down menu at `origin`, kept inside the window, and returns
@@ -457,26 +568,7 @@ impl Application {
                 } else {
                     BLACK
                 };
-                let text = if id == 136 && index == 7 && self.editing {
-                    assets
-                        .game_text
-                        .text(crate::game_strings::DEACTIVATE_WARRIOR_EDIT, true)
-                        .unwrap_or_default()
-                } else if id == 145 && index == 0 && !self.audio.music_enabled {
-                    assets
-                        .game_text
-                        .text(crate::game_strings::START_MUSIC, true)
-                        .unwrap_or_default()
-                } else if id == 145 && index == 3 && self.audio.current_music.is_some() {
-                    self.audio
-                        .current_music
-                        .and_then(|id| usize::try_from(id - 20128).ok())
-                        .and_then(|index| menu.items.get(index + 9))
-                        .map_or_else(|| item.text.clone(), |track| track.text.clone())
-                } else {
-                    item.text.clone()
-                };
-                assets.menu_text(&text, rect.x + 20., y + 14., 12, color);
+                assets.menu_text(&item.text, rect.x + 20., y + 14., 12, color);
                 if item.submenu_id().is_some() {
                     assets.menu_text("▶", rect.right() - 18., y + 14., 12, color);
                 } else if item.key.is_ascii_alphanumeric() {

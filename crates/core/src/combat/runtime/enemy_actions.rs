@@ -64,6 +64,8 @@ pub struct EnemyGlobals {
     pub event_headers: Option<Vec<u8>>,
     /// Warrior table records outside the squad; monster bodies 10..13 index the backup.
     pub warrior_table: Option<crate::state::WarriorTable>,
+    /// Bare-hand bonus of the character record last loaded or edited.
+    pub bare_hand_bonus: i16,
 }
 impl Default for EnemyGlobals {
     /// The startup values of the monster-turn globals: no item loaded, no spell attempted.
@@ -88,6 +90,7 @@ impl Default for EnemyGlobals {
             the_shop: None,
             event_headers: None,
             warrior_table: None,
+            bare_hand_bonus: 0,
         }
     }
 }
@@ -439,6 +442,7 @@ fn check_adjacent(
             buffs: turn.buffs,
             buffers: &mut globals.buffers,
             display_writers: globals.display_writers,
+            bare_hand_bonus: globals.bare_hand_bonus,
             scan: globals.neighbor_mask.as_mut().map(|mask| NeighborScan {
                 char_select_new: globals.char_select_new,
                 party_track: mask,
@@ -507,6 +511,7 @@ fn approach(
             turn.buffs,
             &mut globals.buffers,
             globals.display_writers,
+            globals.bare_hand_bonus,
             globals.neighbor_mask.as_mut().map(|mask| NeighborScan {
                 char_select_new: globals.char_select_new,
                 party_track: mask,

@@ -353,7 +353,12 @@ fn combat_buttons_execute_actions_and_preserve_cancelled_or_refused_state() {
     let ap = word(&state.warriors[actor].bytes, 0x40).unwrap();
     let slot = controls::weapons(&state).unwrap()[0];
     apply(Command::SelectCombatWeapon { slot }, &mut state, &content).unwrap();
-    assert_eq!(word(&state.warriors[actor].bytes, 0x40).unwrap(), ap - 1);
+    assert_eq!(word(&state.warriors[actor].bytes, 0x40).unwrap(), ap - 2);
+    let (mut items, warrior, slot) = (start.clone(), actor, Some(slot));
+    let change = Command::ChangeWeapon { warrior, slot };
+    apply(Command::PressWeapon { warrior }, &mut items, &content).unwrap();
+    apply(change, &mut items, &content).unwrap();
+    assert_eq!(items.warriors[actor], state.warriors[actor]);
     state = start;
     let c = state.combat.as_mut().unwrap();
     c.roster.mon_pos[0] = origin;

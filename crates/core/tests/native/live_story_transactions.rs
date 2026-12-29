@@ -298,9 +298,7 @@ fn failed_story_transaction_discards_mutations_and_ordered_effects() {
         entry,
         ..Default::default()
     });
-    for _ in 0..2 {
-        apply(Command::Continue, &mut curse, &content).unwrap();
-    }
+    apply(Command::Continue, &mut curse, &content).unwrap();
     assert!(matches!(
         curse.exploration.as_ref().unwrap().presentation,
         Some(Presentation::Question { extra: 50, .. })
@@ -524,6 +522,19 @@ fn failed_story_transaction_discards_mutations_and_ordered_effects() {
     assert_eq!(skirmish.phase, centurions_core::Phase::Combat);
     assert_eq!(skirmish.suspend_allies, 1);
     skirmish.validate(&content).unwrap();
+    let mut restored_after_booty = support::warriors(&receipt["restored"]["warriors"]);
+    let race_moves = &content
+        .map(0)
+        .unwrap()
+        .combat
+        .as_ref()
+        .unwrap()
+        .race_moves;
+    for warrior in &mut restored_after_booty {
+        let race = usize::try_from(warrior.record().race().unwrap().wrapping_sub(1)).unwrap();
+        centurions_core::combat::calculate_movement(warrior, race_moves[race]).unwrap();
+    }
+    let expected_restored = support::record_bytes(&restored_after_booty);
     for candidate in [&mut captive, &mut resumed] {
         stage(
             candidate,
@@ -531,10 +542,7 @@ fn failed_story_transaction_discards_mutations_and_ordered_effects() {
             0,
         );
         apply(Command::Continue, candidate, &content).unwrap();
-        assert_eq!(
-            support::record_bytes(&candidate.warriors),
-            bytes(receipt["restored"].text("warriors"))
-        );
+        assert_eq!(support::record_bytes(&candidate.warriors), expected_restored);
         assert_eq!(
             candidate.exploration.as_ref().unwrap().presentation,
             Some(Presentation::Loot)

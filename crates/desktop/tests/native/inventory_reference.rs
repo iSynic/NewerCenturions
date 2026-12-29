@@ -216,18 +216,42 @@ pub(super) fn compare_encounter_returns(
             Some(Action::Close)
         ));
         assert_eq!(restored, before);
-        for _ in 0..2 {
-            let action = crate::inventory::InventoryAction::Item {
-                side: 0,
-                slot: case["slot"].as_u64().unwrap() as usize,
+        restored.globals.health_context.char_select_new = case
+            .get("actor")
+            .map_or(2, |v| v.as_u64().unwrap() as usize);
+        ui.inventory.open(
+            case.get("actor")
+                .map_or(2, |v| v.as_u64().unwrap() as usize),
+            restored.warriors.len(),
+        );
+        // The Items window selects a row with a click and uses the item with its Use button.
+        for step in 0..2 {
+            let action = if step == 0 {
+                let row = case["slot"].as_u64().unwrap() as f32;
+                crate::inventory::InventoryAction::Row {
+                    point: macroquad::prelude::vec2(
+                        60.,
+                        crate::layout::MENU_BAR + 11. + 40. * row + 20.,
+                    ),
+                    gesture: crate::inventory::RowGesture::Click,
+                }
+            } else {
+                crate::inventory::InventoryAction::Use
             };
             if let Some(Action::Command(command)) = ui
                 .resolve_inventory(Some(Action::Inventory(action)), &restored, &content, 31.)
                 .unwrap()
             {
-                let inspecting = matches!(command, Command::InspectInventory { .. });
+                let inspecting = matches!(
+                    command,
+                    Command::InspectInventory { .. } | Command::HighlightInventoryRow { .. }
+                );
                 match apply(app.command(command), &mut restored, &content) {
-                    Ok(events) => {
+                    Ok(mut events) => {
+                        // The Use button's ten-tick pause reads the window clock, which the
+                        // test has none of.
+                        events
+                            .retain(|event| !matches!(event, centurions_core::Event::Delay { .. }));
                         if !inspecting {
                             ui.medical_result(&restored, &events);
                         }

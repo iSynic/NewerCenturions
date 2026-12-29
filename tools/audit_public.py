@@ -12,7 +12,7 @@ PRIVATE_TOOLS = {"tools/package_local.py", "tools/registration_status.py"}
 # The instruction-level reference archive and the tooling that only serves it: probes and the
 # menu-boundary check over their fixtures, the translation generator, reference drivers and Ghidra setup.
 PRIVATE_REFERENCE = {f"tools/{name}" for name in ("plan_translation.py", "reference.py", "reference_debug.py", "capture_reference.py",
-    "oracle_cache.py", "Setup-Reference.ps1", "Analyze.ps1", "Analyze-Mapped.ps1", "Install-GhidraLanguage.ps1", "prepare_ghidra.py",
+    "oracle_cache.py", "systemless_oracle.py", "build_oracle_scenario.py", "visual_contact_sheet.py", "Setup-Reference.ps1", "Analyze.ps1", "Analyze-Mapped.ps1", "Install-GhidraLanguage.ps1", "prepare_ghidra.py",
     "decode_globals.py", "check_menu_boundary.py")} | {f"tests/python/{name}" for name in ("test_translation_plan.py", "test_reference_capture.py", "test_menu_boundary.py", "native_menu_reference.py")}
 
 
@@ -20,7 +20,7 @@ def public_path(name: str) -> bool:
     path = PurePosixPath(name)
     if path.is_absolute() or ".." in path.parts or "\\" in name:
         return False
-    if name in TOP_LEVEL or name in {"docs/public-readme.md", "docs/installation.md", "docs/building.md", "docs/reconstruction.md", "docs/maintainability.md", "docs/toolkit.md", ".github/workflows/build.yml", ".github/workflows/experimental.yml"}:
+    if name in TOP_LEVEL or name in {"docs/public-readme.md", "docs/installation.md", "docs/building.md", "docs/reconstruction.md", "docs/maintainability.md", "docs/toolkit.md", "docs/scripting-codes.md", ".github/workflows/build.yml", ".github/workflows/experimental.yml"}:
         return True
     if name in PRIVATE_TOOLS or name in PRIVATE_REFERENCE:
         return False

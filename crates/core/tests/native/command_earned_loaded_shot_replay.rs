@@ -71,26 +71,17 @@ use support::event_sounds as sounds;
 fn replay(fixture: &Value, case: &Value, content: &Content) -> Session {
     let index = case.n::<usize>("foundation");
     let receipt = native_common::earned_receipt("earned-loaded-shot-replay", index);
-    let commands = receipt.array("commands");
-    let ordered_events = receipt.array("ordered_events");
-    assert_eq!(ordered_events.len(), commands.len());
     let mut state = native_common::earned_start(&receipt);
     state.validate(content).unwrap();
     state = checkpoint(&state, content, &format!("prefix-start-{index}"));
-    for (step, (command, recorded)) in commands.iter().zip(ordered_events).enumerate() {
-        let command: Command = serde_json::from_value(command.clone()).unwrap();
+    for (step, command, recorded) in native_common::earned_steps(&receipt) {
         let command = match command {
             Command::BeginMedicalItem { warrior, slot } => Command::UseItem { warrior, slot },
             other => other,
         };
         let before = state.clone();
         let events = apply(command.clone(), &mut state, content).unwrap();
-        let expected = native_common::prefix_result_events(
-            &before,
-            &state,
-            &command,
-            serde_json::from_value(recorded.clone()).unwrap(),
-        );
+        let expected = native_common::prefix_result_events(&before, &state, &command, recorded);
         assert_eq!(events, expected, "foundation {index} command {step}");
         if state.medical_continuation.is_some() {
             state = checkpoint(&state, content, &format!("prefix-medical-{index}"));
@@ -106,7 +97,8 @@ fn replay(fixture: &Value, case: &Value, content: &Content) -> Session {
         .globals
         .health_context
         .last_body = 16;
-    let last_npc = ordered_events
+    let last_npc = receipt
+        .array("ordered_events")
         .iter()
         .flat_map(|events| events.as_array().unwrap())
         .filter_map(|event| {
@@ -223,21 +215,12 @@ fn party_range_membership_retains_the_original_truncated_boundary() {
     let content = support::content();
     let receipt = native_common::earned_receipt("earned-loaded-shot-replay", 1);
     let mut state = native_common::earned_start(&receipt);
-    for (step, (command, recorded)) in receipt
-        .array("commands")
-        .iter()
-        .zip(receipt.array("ordered_events"))
-        .take(12)
-        .enumerate()
+    for (step, command, expected) in native_common::earned_steps(&receipt)
+        .into_iter()
+        .take_while(|(step, _, _)| *step < 12)
     {
-        let expected: Vec<Event> = serde_json::from_value(recorded.clone()).unwrap();
         assert_eq!(
-            apply(
-                serde_json::from_value(command.clone()).unwrap(),
-                &mut state,
-                &content
-            )
-            .unwrap(),
+            apply(command, &mut state, &content).unwrap(),
             expected,
             "prefix command {step}"
         );

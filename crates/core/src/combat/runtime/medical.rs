@@ -101,6 +101,8 @@ pub fn stop_bleeding(
     if warrior.is_some_and(|member| member >= state.warriors.len()) {
         return Err(RuleError::Invalid("bandaging target outside squad".into()));
     }
+    // Choosing the member forgets the member the picked-member token last named.
+    state.named_member = crate::story::text::no_named_member();
     state.globals.party_track.fill(0);
     let mut events = vec![Event::Sound { resource_id: 10105 }];
     if let Some(member) = warrior {

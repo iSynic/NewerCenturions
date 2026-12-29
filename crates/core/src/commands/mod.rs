@@ -57,6 +57,7 @@ fn apply_inner(
         | Command::InspectInventory { .. }
         | Command::OpenInventory { .. }
         | Command::SwitchInventoryOwner { .. }
+        | Command::SwitchStripOwner { .. }
         | Command::ScrollInventory { .. }
         | Command::HighlightInventoryRow { .. }
         | Command::ShowItemInformation { .. }
@@ -77,7 +78,15 @@ fn apply_inner(
         | Command::CloseItems { .. }
         | Command::DropToCrate { .. }
         | Command::JoinItems { .. }
-        | Command::SplitItem { .. }) => inventory::execute(command, state, content),
+        | Command::SplitItem { .. }
+        | Command::PressWeapon { .. }
+        | Command::ChangeWeapon { .. }
+        | Command::OpenTrade { .. }
+        | Command::ChooseOwner { .. }
+        | Command::ChooseListedItem { .. }
+        | Command::RestoreItemsWindow { .. }
+        | Command::ChooseShopFamily { .. }
+        | Command::ViewOwner { .. }) => inventory::execute(command, state, content),
         command @ (Command::SwapCombatants { .. }
         | Command::AnswerOccupiedChoice { .. }
         | Command::AutomaticBandage
@@ -88,6 +97,7 @@ fn apply_inner(
         | Command::RequestCombatEscape
         | Command::EscapeCombat
         | Command::SelectCombatWeapon { .. }
+        | Command::CloseCombatWeapons
         | Command::ViewCombatBody { .. }
         | Command::Guard
         | Command::SelectSurvivor { .. }
@@ -108,6 +118,7 @@ fn apply_inner(
         | Command::PressPsi
         | Command::CastPartyPsi { .. }
         | Command::FastSpell { .. }
+        | Command::CheckKeypad
         | Command::CastPsiOnWarrior { .. }
         | Command::BeginMedicalItem { .. }
         | Command::BeginLearnedHeal { .. }
@@ -148,6 +159,9 @@ fn apply_inner(
         command @ (Command::ViewWarrior { .. } | Command::RecalculateStatistics { .. }) => {
             characters::view::execute(command, state)
         }
+        Command::FilePrep => Ok(vec![Event::Sound {
+            resource_id: state.random.bound(2).wrapping_add(200),
+        }]),
         // transaction::apply unwraps preferences and resolves combat clicks before
         // admission, so neither reaches dispatch.
         Command::WithPreferences { .. } | Command::CombatClick { .. } => {

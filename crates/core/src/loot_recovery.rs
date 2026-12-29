@@ -84,6 +84,17 @@ pub(crate) fn begin(
         .ok_or("recovery map missing")?
         .presentation = Some(Presentation::Loot);
     let mut events = events;
+    // Opening the loot screen redraws each warrior's row, recomputing movement from the current load.
+    if let Some(mission) = content.map(0)
+        && let Some(combat) = mission.combat.as_ref()
+    {
+        for warrior in &mut state.warriors {
+            let race = warrior.record().race()?;
+            if let Some(&speed) = combat.race_moves.get(race.wrapping_sub(1) as usize) {
+                crate::combat::calculate_movement(warrior, speed)?;
+            }
+        }
+    }
     events.push(Event::StoryPresented);
     Ok(events)
 }
